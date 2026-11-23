@@ -76,7 +76,7 @@ pip install "rsi-jev[fast,vision] @ git+https://github.com/Shanghua-Gao/RSI-Jev"
 rsi-jev serve v7.1-vl-4b --effort auto --port 8000
 ```
 
-`rsi-jev serve v7.0-vl-3b` serves the 3B (6.8 GB). On a 96 GB GPU, `rsi-jev serve v6.1-vl-27b --effort auto` serves the 27B.
+`rsi-jev serve v7.1-vl-3b` serves the 3B (TODO(size) GB). On a 96 GB GPU, `rsi-jev serve v6.1-vl-27b --effort auto` serves the 27B.
 
 On an Apple Silicon Mac (the 3B runs in about 2 GB) or on Linux, nothing else needs to be installed first:
 `curl -fsSL https://github.com/Shanghua-Gao/RSI-Jev/releases/latest/download/install.sh | sh`, then
@@ -111,6 +111,7 @@ response reports which layer answered and how confident it was. Options and limi
 | Model | Input | Decision Index 0.3 | Decision Index 0.2.1 | Held-out set | |
 |---|---|---|---|---|---|
 | **v7.1-VL-4B** | text, images | TODO(DI 0.3) | TODO(DI 0.2.1) | – | [🤗](https://huggingface.co/shgao/rsi-jev-v7.1-vl-4b) |
+| v7.1-VL-3B | text, images | TODO(DI 0.3) | TODO(DI 0.2.1) | – | [🤗](https://huggingface.co/shgao/rsi-jev-v7.1-vl-3b) |
 | v7.0-VL-4B | text, images | 60.63 | 59.63 | **0.811** | [🤗](https://huggingface.co/shgao/rsi-jev-v7.0-vl-4b) |
 | v7.0-VL-3B | text, images | 60.01 | 58.84 | 0.797 | [🤗](https://huggingface.co/shgao/rsi-jev-v7.0-vl-3b) |
 | v6.1-VL-27B, `auto` | text, images | **65.64** | **64.92** | 0.808 | [🤗](https://huggingface.co/shgao/rsi-jev-v6.1-vl-27b) |

@@ -7,7 +7,8 @@ queries and keys and a bounded per-head temperature tau = 30 * sigmoid(qk_t).
     the switch-off build; the main head is untouched
   * the QK path equals a hand-written reference, scores stay within tau, padded options are ignored
   * strict load: a qk_t head file loads only with the switch on, and a plain one only with it off
-  * serve.release: RSIJEV_AUX_QKNORM is a known serve_env switch; the v7.1-VL alias is registered
+  * a cut release's main head (a promoted early-exit head with qk_t) loads the same way
+  * serve.release: RSIJEV_AUX_QKNORM is a known serve_env switch; the v7.1-VL aliases are registered
 
 CPU, no model download, under a second.
 
@@ -207,4 +208,26 @@ def test_the_release_alias_is_registered():
     from serve.release import LATEST, REPOS
     assert REPOS["v7.1-vl-4b"] == "shgao/rsi-jev-v7.1-vl-4b"
     assert LATEST == "v7.1-vl-4b"
+    assert REPOS["v7.1-vl-3b"] == "shgao/rsi-jev-v7.1-vl-3b"
     assert REPOS["v7.0-vl-4b"] == "shgao/rsi-jev-v7.0-vl-4b"
+
+
+def test_an_early_exit_head_promoted_to_main_loads_with_the_switch(monkeypatch):
+    """A cut release (v7.1-VL 3B and smaller) ships an early-exit head as scorer.safetensors: a
+    single head's state with a bare "qk_t" key, loaded into an aux-style OptionScorer."""
+    from serve.release import check_aux_qknorm
+    monkeypatch.setenv("RSIJEV_AUX_QKNORM", "1")
+    head = _aux_heads()["20"]
+    sd = head.state_dict()
+    assert "qk_t" in sd
+    check_aux_qknorm(sd)
+    torch.manual_seed(1)
+    main = OptionScorer(H, _cfg(), aux=True).eval()
+    main.load_state_dict(sd)
+    dh, oh, mask = _inputs()
+    with torch.no_grad():
+        assert torch.equal(main(decision_h=dh, option_h=oh, option_mask=mask),
+                           head.eval()(decision_h=dh, option_h=oh, option_mask=mask))
+    monkeypatch.delenv("RSIJEV_AUX_QKNORM")
+    with pytest.raises(RuntimeError, match="RSIJEV_AUX_QKNORM=1"):
+        check_aux_qknorm(sd)

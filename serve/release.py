@@ -26,6 +26,8 @@ from rsijev.encode import EncodeConfig
 # Keyed by release, because a key that means "the 2B one" stops being useful the
 # moment there are two of them.
 REPOS = {"v7.1-vl-4b": "shgao/rsi-jev-v7.1-vl-4b",
+         "v7.1-vl-3b": "shgao/rsi-jev-v7.1-vl-3b",
+         # TODO(sizes): smaller v7.1-VL cuts (exit 16, exit 12) once the owner names them
          "v7.0-vl-4b": "shgao/rsi-jev-v7.0-vl-4b",
          "v7.0-vl-3b": "shgao/rsi-jev-v7.0-vl-3b",
          # MLX builds of v7.0-VL 3B (Apple silicon): serve with --backend mlx
@@ -373,8 +375,9 @@ def apply_serve_env(meta: dict) -> dict:
 
 def check_aux_qknorm(aux_state: dict) -> None:
     """Early-exit heads trained with aux QK-norm carry `qk_t`; they load only with RSIJEV_AUX_QKNORM=1
-    (meta.json serve_env). Say so plainly instead of failing on a key mismatch."""
-    has = any(k.endswith(".qk_t") for k in aux_state)
+    (meta.json serve_env). Say so plainly instead of failing on a key mismatch. Takes an
+    aux_scorers state ("<L>.qk_t") or a single head's state ("qk_t", a head promoted to main)."""
+    has = any(k == "qk_t" or k.endswith(".qk_t") for k in aux_state)
     on = os.environ.get("RSIJEV_AUX_QKNORM") == "1"
     if has and not on:
         raise RuntimeError("aux_scorers.safetensors carries qk_t (aux QK-norm): set RSIJEV_AUX_QKNORM=1 "
@@ -536,7 +539,16 @@ def load_release(ckpt: str | Path, device: str = "cuda", infer_dtype=None,
                           "revision": revision}
     else:
         model = DecisionModel(tower, cfg.hidden_size, arch).to(device)
-    model.scorer.load_state_dict(load_file(str(ckpt / "scorer.safetensors")))
+    main_sd = load_file(str(ckpt / "scorer.safetensors"))
+    if "qk_t" in main_sd:
+        # A release cut at an early exit (v7.1-VL 3B and smaller) promotes that exit's head, qk_t
+        # and all, to the main head; build the main head the way the early-exit heads are built.
+        check_aux_qknorm(main_sd)
+        if arch.head_design != "none":
+            raise RuntimeError("scorer.safetensors carries qk_t, which only the plain option scorer has")
+        from rsijev.arch import OptionScorer
+        model.scorer = OptionScorer(cfg.hidden_size, arch, aux=True).to(device)
+    model.scorer.load_state_dict(main_sd)
     if arch.aux_exits:
         aux = ckpt / "aux_scorers.safetensors"
         if not aux.exists():

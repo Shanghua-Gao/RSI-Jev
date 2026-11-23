@@ -69,7 +69,7 @@ The first run downloads the checkpoint and its base model into the standard
 Hugging Face cache. You can name the model three ways:
 
 - a Hugging Face id, such as `shgao/rsi-jev-v7.1-vl-4b`;
-- an alias: `v7.1-vl-4b`, `v7.0-vl-4b`, `v7.0-vl-3b`, `v6.1-vl-27b`, `v6.1-vl-4b`, `v6.0-vl-4b`, `v5.0-vl-3b`, `v4.0-vl-2b`, `v3.0-2b`, `v2.1-2b`, `v2.0-2b`, `v1.0-2b` or `v1.0-0.8b`;
+- an alias: `v7.1-vl-4b`, `v7.1-vl-3b`, `v7.0-vl-4b`, `v7.0-vl-3b`, `v6.1-vl-27b`, `v6.1-vl-4b`, `v6.0-vl-4b`, `v5.0-vl-3b`, `v4.0-vl-2b`, `v3.0-2b`, `v2.1-2b`, `v2.0-2b`, `v1.0-2b` or `v1.0-0.8b`;
   on a Mac, the MLX builds `v6.1-vl-4b-mlx-8bit` and `v6.1-vl-4b-mlx-4bit` with `--backend mlx` ([`mac.md`](mac.md));
 - a local directory.
 
@@ -292,6 +292,10 @@ cross-attention and scale the scores by a learned temperature per head, `tau = 3
 loader refuses a head file whose `qk_t` does not match the switch, so a package without `qk_t` is
 served exactly as before. The MLX backend does not run it yet. Serving limits and speed are
 v7.0-VL's.
+
+The smaller v7.1-VL sizes are cuts of the same model at an exit (`v7.1-vl-3b`: layer 20), as
+v7.0-VL 3B was. A cut's main head is a former early-exit head and carries `qk_t`; the loader builds
+it the same way. TODO(sizes): per-size latency and calibration.
 
 ```json
 {"cal_mode": "temp",
