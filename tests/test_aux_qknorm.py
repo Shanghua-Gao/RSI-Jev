@@ -193,8 +193,9 @@ def test_strict_load_needs_the_switch_that_trained_the_heads(monkeypatch):
 def test_serve_env_knows_the_switch(monkeypatch):
     from serve.release import SERVE_ENV_FLAGS, apply_serve_env
     assert "RSIJEV_AUX_QKNORM" in SERVE_ENV_FLAGS
-    for k in SERVE_ENV_FLAGS:
-        monkeypatch.delenv(k, raising=False)
+    for k in SERVE_ENV_FLAGS:     # setenv first so monkeypatch restores what apply_serve_env writes
+        monkeypatch.setenv(k, "x")
+        monkeypatch.delenv(k)
     env = {"RSIJEV_OPTION_ECHO": "1", "RSIJEV_PREFIX_BIDIR": "1", "RSIJEV_AUX_QKNORM": "1"}
     assert apply_serve_env({"serve_env": env}) == env
     import os
