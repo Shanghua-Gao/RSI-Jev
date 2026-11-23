@@ -261,6 +261,35 @@ def _hook_full_depth(*models: nn.Module) -> None:
         if isinstance(m, PreTrainedModel):
             maybe_install_capturing_hooks(m)
 
+# Aux QK-norm (v7.1-VL): with RSIJEV_AUX_QKNORM=1 the early-exit heads (aux scorers) RMS-normalise the
+# per-head queries and keys of their option cross-attention and scale the scores by a learned, bounded
+# temperature tau = 30 * sigmoid(qk_t), one per head, so |score| <= 30. The main head is unchanged, and
+# with the switch off (every release before v7.1-VL) nothing here runs and no qk_t parameter exists.
+import math
+import os as _os_qk
+AUXQK_TAU_MAX = 30.0
+_AUXQK_LOG = _os_qk.environ.get("RSIJEV_AUX_SCORE_LOG") == "1"
+
+
+def auxqk_stats(model) -> dict:
+    """Training log only: {qk_smax_main, qk_smax_<L>, qk_tau_<L>} since the last call (running max reset)."""
+    out = {}
+    scs = [("main", getattr(model, "scorer", None))]
+    if getattr(model, "aux_scorers", None) is not None:
+        scs += [(k, v) for k, v in sorted(model.aux_scorers.items(), key=lambda kv: int(kv[0]))]
+    for name, sc in scs:
+        m = getattr(sc, "_qk_smax", None) if sc is not None else None
+        if m is not None:
+            out[f"qk_smax_{name}"] = round(float(m), 3)
+            sc._qk_smax = None
+        t = getattr(sc, "qk_t", None) if sc is not None else None
+        if t is not None:
+            tau = AUXQK_TAU_MAX * torch.sigmoid(t.detach().float())
+            out[f"qk_tau_{name}"] = round(float(tau.max()), 3)                       # scalars only (history consumers)
+            out[f"qk_tau_atcap_{name}"] = round(float((tau > 0.9 * AUXQK_TAU_MAX).float().mean()), 3)
+    return out
+
+
 class OptionScorer(nn.Module):
     """Turns hidden states into one logit per option.
 
@@ -268,7 +297,7 @@ class OptionScorer(nn.Module):
     question's own option order -- so they are interchangeable arms.
     """
 
-    def __init__(self, hidden: int, cfg: ArchConfig):
+    def __init__(self, hidden: int, cfg: ArchConfig, aux: bool = False):
         super().__init__()
         self.cfg = cfg
         d = cfg.xattn_dim or hidden
@@ -290,6 +319,11 @@ class OptionScorer(nn.Module):
                 nn.init.zeros_(self.bil.weight)
             elif cfg.xattn_combine != "sum":
                 raise ValueError(f"xattn_combine {cfg.xattn_combine!r}")
+            # auxqk: created last and without RNG, so every other parameter's init equals the flag-off build
+            if aux and _os_qk.environ.get("RSIJEV_AUX_QKNORM") == "1":
+                hd = d // cfg.xattn_heads
+                t0 = min(math.sqrt(hd), 0.95 * AUXQK_TAU_MAX) / AUXQK_TAU_MAX
+                self.qk_t = nn.Parameter(torch.full((cfg.xattn_heads,), math.log(t0 / (1 - t0))))   # tau = 30 sigmoid(qk_t)
         else:
             raise ValueError(cfg.readout)
 
@@ -333,7 +367,39 @@ class OptionScorer(nn.Module):
             q = self.q(decision_h).unsqueeze(1)                  # (B, 1, D)
             k, v = self.k(option_h), self.v(option_h)            # (B, K, D)
             pad = None if option_mask is None else ~option_mask
-            ctx, _ = self.attn(q, k, v, key_padding_mask=pad, need_weights=False)
+            qkn = getattr(self, "qk_t", None)
+            if qkn is not None or _AUXQK_LOG:
+                a = self.attn
+                B_, K_, D_ = k.shape
+                nh = a.num_heads
+                hd = D_ // nh
+                wq, wk, wv = a.in_proj_weight.chunk(3)
+                bq, bk, bv = a.in_proj_bias.chunk(3)
+                with torch.set_grad_enabled(torch.is_grad_enabled() and qkn is not None):   # log-only: no graph
+                    qh = F.linear(q, wq, bq).view(B_, 1, nh, hd).transpose(1, 2)    # (B, h, 1, hd)
+                    kh = F.linear(k, wk, bk).view(B_, K_, nh, hd).transpose(1, 2)   # (B, h, K, hd)
+                if qkn is not None:
+                    def _rmsh(x):
+                        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-6)
+                    tau = (AUXQK_TAU_MAX * torch.sigmoid(qkn)).view(1, nh, 1, 1)
+                    s = tau * (_rmsh(qh) @ _rmsh(kh).transpose(-1, -2)) / hd         # |s| <= tau <= 30
+                else:
+                    with torch.no_grad():
+                        s = (qh @ kh.transpose(-1, -2)) / math.sqrt(hd)             # what the MHA softmax sees
+                if _AUXQK_LOG:
+                    with torch.no_grad():
+                        sd = s.detach().abs()
+                        if pad is not None:
+                            sd = sd.masked_fill(pad[:, None, None, :], 0.0)
+                        m = sd.amax()
+                        self._qk_smax = m if getattr(self, "_qk_smax", None) is None else torch.maximum(self._qk_smax, m)
+            if qkn is not None:
+                if pad is not None:
+                    s = s.masked_fill(pad[:, None, None, :], float("-inf"))
+                vh = F.linear(v, wv, bv).view(B_, K_, nh, hd).transpose(1, 2)
+                ctx = a.out_proj((torch.softmax(s, dim=-1) @ vh).transpose(1, 2).reshape(B_, 1, D_))
+            else:
+                ctx, _ = self.attn(q, k, v, key_padding_mask=pad, need_weights=False)
             # score each option against the attended context, so the logit for an
             # option depends on the whole option SET, not on that option alone.
             if cfg.xattn_combine == "sum":
@@ -567,7 +633,9 @@ class DecisionModel(nn.Module):
                 raise ValueError(f"aux_exits {ex} must lie in 1..{int(cfg.exit_layer) - 1}")
             # built AFTER the main scorer, so the main head's initialisation (and
             # every RNG draw before it) is the fixed-exit arm's
-            self.aux_scorers = nn.ModuleDict({str(x): OptionScorer(hidden, cfg) for x in ex})
+            self.aux_scorers = nn.ModuleDict({str(x): OptionScorer(hidden, cfg, aux=True) for x in ex})
+            if any(hasattr(s, "qk_t") for s in self.aux_scorers.values()):
+                print(f"    AUXQK: aux exits {ex} QK-norm on (tau = {AUXQK_TAU_MAX} sigmoid(qk_t), init min(sqrt(head_dim), .95 cap))", flush=True)
         else:
             self.aux_scorers = None
 

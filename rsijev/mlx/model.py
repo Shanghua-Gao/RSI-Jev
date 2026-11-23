@@ -136,6 +136,9 @@ class MLXDecisionModel:
         self.aux_scorers = {}
         if self.cfg.aux_exits:
             flat = load_heads(path / "aux_scorers.safetensors", head_group)
+            if any(k.endswith(".qk_t") for k in flat):
+                raise NotImplementedError("early-exit heads with aux QK-norm (qk_t, v7.1-VL) are not "
+                                          "implemented in the MLX backend")
             for L in self.cfg.aux_exits:
                 sd = {k.split(".", 1)[1]: v for k, v in flat.items() if k.split(".", 1)[0] == str(L)}
                 self.aux_scorers[L] = OptionScorer(sd, **kw)

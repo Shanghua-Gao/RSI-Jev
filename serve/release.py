@@ -25,7 +25,8 @@ from rsijev.encode import EncodeConfig
 
 # Keyed by release, because a key that means "the 2B one" stops being useful the
 # moment there are two of them.
-REPOS = {"v7.0-vl-4b": "shgao/rsi-jev-v7.0-vl-4b",
+REPOS = {"v7.1-vl-4b": "shgao/rsi-jev-v7.1-vl-4b",
+         "v7.0-vl-4b": "shgao/rsi-jev-v7.0-vl-4b",
          "v7.0-vl-3b": "shgao/rsi-jev-v7.0-vl-3b",
          # MLX builds of v7.0-VL 3B (Apple silicon): serve with --backend mlx
          "v7.0-vl-3b-mlx-4bit": "shgao/rsi-jev-v7.0-vl-3b-mlx-4bit",
@@ -42,7 +43,7 @@ REPOS = {"v7.0-vl-4b": "shgao/rsi-jev-v7.0-vl-4b",
          "v2.0-2b": "shgao/rsi-jev-v2.0-qwen3.5-2b",
          "v1.0-2b": "shgao/rsi-jev-v1.0-qwen3.5-2b",
          "v1.0-0.8b": "shgao/rsi-jev-v1.0-qwen3.5-0.8b"}
-LATEST = "v7.0-vl-4b"
+LATEST = "v7.1-vl-4b"
 
 _REPO_ID = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+$")
 
@@ -349,8 +350,10 @@ def strip_exit_tower(src: str | Path, dst: str | Path, exit_layer: int) -> dict:
 # must hold while the model is built and for every request it serves, so they are process
 # environment variables, read by rsijev.encode (option echo) and rsijev.arch (prefix-
 # bidirectional attention) exactly as in training. A release without "serve_env" changes
-# nothing.
-SERVE_ENV_FLAGS = ("RSIJEV_OPTION_ECHO", "RSIJEV_PREFIX_BIDIR")
+# nothing. RSIJEV_AUX_QKNORM (v7.1-VL on): the early-exit heads carry `qk_t` (QK-norm with a
+# bounded temperature in their option cross-attention); rsijev.arch builds it only with the
+# switch on.
+SERVE_ENV_FLAGS = ("RSIJEV_OPTION_ECHO", "RSIJEV_PREFIX_BIDIR", "RSIJEV_AUX_QKNORM")
 
 
 def apply_serve_env(meta: dict) -> dict:
@@ -366,6 +369,19 @@ def apply_serve_env(meta: dict) -> dict:
             raise RuntimeError(f"this release needs {k}={v}, but the environment sets {k}={cur}")
         os.environ[k] = v
     return want
+
+
+def check_aux_qknorm(aux_state: dict) -> None:
+    """Early-exit heads trained with aux QK-norm carry `qk_t`; they load only with RSIJEV_AUX_QKNORM=1
+    (meta.json serve_env). Say so plainly instead of failing on a key mismatch."""
+    has = any(k.endswith(".qk_t") for k in aux_state)
+    on = os.environ.get("RSIJEV_AUX_QKNORM") == "1"
+    if has and not on:
+        raise RuntimeError("aux_scorers.safetensors carries qk_t (aux QK-norm): set RSIJEV_AUX_QKNORM=1 "
+                           "in meta.json serve_env")
+    if on and not has:
+        raise RuntimeError("RSIJEV_AUX_QKNORM=1, but aux_scorers.safetensors has no qk_t: this release "
+                           "was trained without aux QK-norm; unset it")
 
 
 def own_token_pool(spec: dict, meta: dict) -> bool:
@@ -525,7 +541,9 @@ def load_release(ckpt: str | Path, device: str = "cuda", infer_dtype=None,
         aux = ckpt / "aux_scorers.safetensors"
         if not aux.exists():
             raise RuntimeError(f"spec.arch_extra.aux_exits {list(arch.aux_exits)} needs {aux.name}")
-        model.aux_scorers.load_state_dict(load_file(str(aux)))
+        aux_sd = load_file(str(aux))
+        check_aux_qknorm(aux_sd)
+        model.aux_scorers.load_state_dict(aux_sd)
         model.aux_scorers.to(device=device, dtype=torch.float32)
     # v2.0 onward a checkpoint may ship a fitted calibration (calibration.safetensors
     # + calibration.json, rsijev/calibrate.py). It is part of the released model, not

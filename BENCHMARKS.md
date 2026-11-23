@@ -42,6 +42,21 @@ Every split is frozen and decontaminated against the others before it is used.
 | **options reversed** | every question scored twice, once in the dataset's option order and once reversed. A model answering by position scores differently on the two; the gap is the robustness check |
 | **score-mode Brier** | distance from the teacher's full distribution on `score` questions. Judged before any rank correlation, because Spearman is invariant to monotone reshaping and once certified a head whose probabilities had got worse |
 
+**From v7.1-VL: three reads on task families.** The fifteen-benchmark suite stopped separating
+candidates, so v7.1-VL is compared with v7.0-VL on three reads over task families drawn from public
+test sets, each a macro over families with a paired 95% bootstrap interval over families. Scores
+are reported to two decimals, as points or as chance-corrected skill.
+
+| read | what it is |
+|---|---|
+| **pick set** | 133 families, 100 sampled rows each: the set candidates are chosen on |
+| **release read** | 180 families whose rows never choose a model: other rows of the pick families, and 47 families outside the pick set |
+| **new-domain set** | 30 test-only benchmarks (7,214 rows, 14 with images) kept out of training and out of selection; chance-corrected skill (0 = chance, 1 = perfect) |
+
+Each number names its answer-key edition. **gold0** is the key as the sources publish it;
+**gold3** relabels rows whose gold answer was wrong when the right answer is known and drops rows
+with no single answer (714 relabelled, 638 dropped). Compare numbers only within one edition.
+
 ## What a model may train on
 
 **Test splits, never.** No release trains on any benchmark's test split, and no training
@@ -140,7 +155,7 @@ numbers should be compared before trusting either.
 | `python scripts/routing.py --cases 400` | accuracy against coverage when you act only on the top slice by confidence, and whether a small-model-first cascade earns its place. Runs v1.0's two sizes, the only release with two |
 | `python scripts/load_release.py --ckpt DIR --verify` | re-scores a checkpoint against the run that produced it |
 
-`--model` takes `v7.0-vl-4b`, `v7.0-vl-3b`, `v6.1-vl-27b`, `v6.1-vl-4b`, `v6.0-vl-4b`, `v5.0-vl-3b`, `v4.0-vl-2b`, `v3.0-2b`, `v2.1-2b`, `v2.0-2b`, `v1.0-2b` or `v1.0-0.8b`.
+`--model` takes `v7.1-vl-4b`, `v7.0-vl-4b`, `v7.0-vl-3b`, `v6.1-vl-27b`, `v6.1-vl-4b`, `v6.0-vl-4b`, `v5.0-vl-3b`, `v4.0-vl-2b`, `v3.0-2b`, `v2.1-2b`, `v2.0-2b`, `v1.0-2b` or `v1.0-0.8b`.
 
 Speed moves with GPU load — up to ±20% between runs — so measure on your own
 hardware before depending on a figure. Each release's record names the machine its
