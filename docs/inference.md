@@ -70,7 +70,8 @@ Hugging Face cache. You can name the model three ways:
 
 - a Hugging Face id, such as `shgao/rsi-jev-v7.1-vl-4b`;
 - an alias: `v7.1-vl-4b`, `v7.1-vl-3b`, `v7.0-vl-4b`, `v7.0-vl-3b`, `v6.1-vl-27b`, `v6.1-vl-4b`, `v6.0-vl-4b`, `v5.0-vl-3b`, `v4.0-vl-2b`, `v3.0-2b`, `v2.1-2b`, `v2.0-2b`, `v1.0-2b` or `v1.0-0.8b`;
-  on a Mac, the MLX builds `v6.1-vl-4b-mlx-8bit` and `v6.1-vl-4b-mlx-4bit` with `--backend mlx` ([`mac.md`](mac.md));
+  on a Mac, the MLX builds `v7.0-vl-3b-mlx-4bit` (the newest), `v6.1-vl-4b-mlx-8bit` and `v6.1-vl-4b-mlx-4bit` with
+  `--backend mlx` ([`mac.md`](mac.md)); v7.1-VL has no MLX build yet;
 - a local directory.
 
 `[fast]` installs fla (`flash-linear-attention` and `fla-core` 0.5.x). It only does
@@ -290,9 +291,14 @@ cross-attention and scale the scores by a learned temperature per head, `tau = 3
 `aux_scorers.safetensors` carries `qk_t`. The package turns this on with a third `serve_env` switch,
 `"RSIJEV_AUX_QKNORM": "1"`, next to the option echo and the prefix-bidirectional attention. The
 loader refuses a head file whose `qk_t` does not match the switch, so a package without `qk_t` is
-served exactly as before. The MLX backend does not run it yet. Serving limits are v7.0-VL's; over
+served exactly as before. Serving limits are v7.0-VL's; over
 a full Decision Index 0.2.1 run on one RTX PRO 6000 the median latency is 29.2 ms (4B) and 19.8 ms
 (3B).
+
+**On a Mac (MLX backend)** nothing changes: v7.1-VL has no MLX build, because `rsijev/mlx` does not run
+the `qk_t` heads, and the MLX loader refuses a v7.1-VL package and names `v7.0-vl-3b-mlx-4bit`, the
+newest MLX build. `decide` keeps starting that build. `rsi-jev serve` with no model, on MLX, names it
+too, and `rsi-jev bench` (PyTorch only) says to time the server instead when torch is not installed.
 
 v7.1-VL 3B is the 4B cut at layer 20 (`v7.1-vl-3b`), as v7.0-VL 3B was. Its main head is the former
 layer-20 head and carries `qk_t`; the loader builds it the same way.

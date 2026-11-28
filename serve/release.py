@@ -46,6 +46,9 @@ REPOS = {"v7.1-vl-4b": "shgao/rsi-jev-v7.1-vl-4b",
          "v1.0-2b": "shgao/rsi-jev-v1.0-qwen3.5-2b",
          "v1.0-0.8b": "shgao/rsi-jev-v1.0-qwen3.5-0.8b"}
 LATEST = "v7.1-vl-4b"
+# The newest release the MLX backend (Apple silicon, no torch) runs. v7.1-VL's early-exit heads
+# carry qk_t, which rsijev/mlx does not implement, so MLX users stay on this build.
+MLX_LATEST = "v7.0-vl-3b-mlx-4bit"
 
 _REPO_ID = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+$")
 
