@@ -271,6 +271,7 @@ import math
 import os as _os_qk
 AUXQK_TAU_MAX = 30.0
 _AUXQK_LOG = _os_qk.environ.get("RSIJEV_AUX_SCORE_LOG") == "1"
+_AUXDIAG = _os_qk.environ.get("RSIJEV_AUX_DIAG") == "1"     # AUXDIAG: log-only score max, see auxdiag_smax
 
 
 def auxqk_stats(model) -> dict:
@@ -289,6 +290,21 @@ def auxqk_stats(model) -> dict:
             tau = AUXQK_TAU_MAX * torch.sigmoid(t.detach().float())
             out[f"qk_tau_{name}"] = round(float(tau.max()), 3)                       # scalars only (history consumers)
             out[f"qk_tau_atcap_{name}"] = round(float((tau > 0.9 * AUXQK_TAU_MAX).float().mean()), 3)
+    return out
+
+
+def auxdiag_smax(model) -> dict:
+    """AUXDIAG log-only: {"<L>": t, ..., "main": t} running max |score| (0-dim tensor, or None when no train-mode
+    forward since the last call) per scorer; resets the AUXDIAG accumulator. Same keys on every rank (model structure)."""
+    out = {}
+    if getattr(model, "aux_scorers", None) is not None:
+        for k, sc in sorted(model.aux_scorers.items(), key=lambda kv: int(kv[0])):
+            out[str(k)] = getattr(sc, "_qk_smax_d", None)
+            sc._qk_smax_d = None
+    sc = getattr(model, "scorer", None)
+    if sc is not None:
+        out["main"] = getattr(sc, "_qk_smax_d", None)
+        sc._qk_smax_d = None
     return out
 
 
@@ -370,7 +386,7 @@ class OptionScorer(nn.Module):
             k, v = self.k(option_h), self.v(option_h)            # (B, K, D)
             pad = None if option_mask is None else ~option_mask
             qkn = getattr(self, "qk_t", None)
-            if qkn is not None or _AUXQK_LOG:
+            if qkn is not None or _AUXQK_LOG or _AUXDIAG:
                 a = self.attn
                 B_, K_, D_ = k.shape
                 nh = a.num_heads
@@ -388,13 +404,17 @@ class OptionScorer(nn.Module):
                 else:
                     with torch.no_grad():
                         s = (qh @ kh.transpose(-1, -2)) / math.sqrt(hd)             # what the MHA softmax sees
-                if _AUXQK_LOG:
+                _dg = _AUXDIAG and self.training                     # AUXDIAG: train-mode forwards only
+                if _AUXQK_LOG or _dg:
                     with torch.no_grad():
                         sd = s.detach().abs()
                         if pad is not None:
                             sd = sd.masked_fill(pad[:, None, None, :], 0.0)
                         m = sd.amax()
-                        self._qk_smax = m if getattr(self, "_qk_smax", None) is None else torch.maximum(self._qk_smax, m)
+                        if _AUXQK_LOG:
+                            self._qk_smax = m if getattr(self, "_qk_smax", None) is None else torch.maximum(self._qk_smax, m)
+                        if _dg:
+                            self._qk_smax_d = m if getattr(self, "_qk_smax_d", None) is None else torch.maximum(self._qk_smax_d, m)
             if qkn is not None:
                 if pad is not None:
                     s = s.masked_fill(pad[:, None, None, :], float("-inf"))
@@ -827,7 +847,7 @@ class DecisionModel(nn.Module):
                 option_mask=option_mask, mode_id=mode_id, option_perm=option_perm,
                 want_base=want_base, row_grad_scale=row_grad_scale, tree_seg=tree_seg,
                 tree_kind=tree_kind, tree_parent=tree_parent, tree_slot=tree_slot)
-        with _prefix_bidir_scope(self, attention_mask, option_span_end, option_mask):
+        with _prefix_bidir_scope(self, attention_mask, option_span_end, option_mask, option_span_start=option_span_start):
             hs, final = self._run_tower(input_ids, attention_mask, all_states=True,
                                         position_ids=position_ids, inputs_embeds=inputs_embeds)
         b = torch.arange(final.shape[0], device=final.device)
@@ -1011,7 +1031,7 @@ class DecisionModel(nn.Module):
             raise ValueError("forward_exits needs arch aux_exits")
         # image states (vision_fit / VisionDecisionModel) come as inputs_embeds + M-RoPE
         # position ids, exactly as _compute passes them; text batches set neither
-        with _prefix_bidir_scope(self, attention_mask, option_span_end, option_mask):
+        with _prefix_bidir_scope(self, attention_mask, option_span_end, option_mask, option_span_start=option_span_start):
             hs, final = self._run_tower(input_ids, attention_mask, all_states=True,
                                         position_ids=position_ids, inputs_embeds=inputs_embeds)
         b = torch.arange(final.shape[0], device=final.device)
@@ -1286,11 +1306,43 @@ def _prefix_bidir_on() -> bool:
     return _os_e2.environ.get("RSIJEV_PREFIX_BIDIR", "1") == "1"
 
 
+_OBID_STATS = {"calls": 0, "scopes": 0}   # obid evidence: options scopes entered + obid sdpa calls (logged, never changes a value)
+
+
+def _prefix_bidir_mode() -> str:
+    """obid: 'options' = causal state, bidirectional option span; 'full' = parent E2 exactly. default 'full' (unset =
+    the parent forward bitwise), so the obid lever needs RSIJEV_PREFIX_BIDIR_MODE=options at train AND serve."""
+    m = _os_e2.environ.get("RSIJEV_PREFIX_BIDIR_MODE", "full")
+    if m not in ("full", "options"):
+        raise ValueError(f"RSIJEV_PREFIX_BIDIR_MODE must be full or options, not {m!r}")
+    return m
+
+
 try:
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS as _AAF_e2
     _prev_sdpa_e2 = _AAF_e2["sdpa"]
 
     def _sdpa_e2(module, query, key, value, attention_mask, *a, **k):
+        if getattr(attention_mask, "_jm_obid", False):       # obid options mode (rows (S, P, n))
+            _OBID_STATS["calls"] += 1
+            if _OBID_STATS["calls"] == 1:
+                print(f"OBID_ACTIVE first full-attn call rows3 {attention_mask._jm_rows3[:4]} (S,P,n)", flush=True)
+            k.pop("is_causal", None)
+            T, rows = query.shape[2], []
+            for b, (S, P, n) in enumerate(attention_mask._jm_rows3):
+                q, kk, vv = query[b:b + 1], key[b:b + 1], value[b:b + 1]
+                parts = []
+                if S > 0:                          # state queries: causal over the state only
+                    parts.append(_prev_sdpa_e2(module, q[:, :, :S], kk[:, :, :S], vv[:, :, :S], None, *a, is_causal=True, **k)[0])
+                if P > S:                          # option-span queries: the whole state + every option token
+                    parts.append(_prev_sdpa_e2(module, q[:, :, S:P], kk[:, :, :P], vv[:, :, :P], None, *a, is_causal=False, **k)[0])
+                if n > P:                          # cue/answer queries: causal over [0, n)
+                    m = torch.arange(P, n, device=q.device)[:, None] >= torch.arange(n, device=q.device)[None]
+                    parts.append(_prev_sdpa_e2(module, q[:, :, P:n], kk[:, :, :n], vv[:, :, :n], m[None, None], *a, is_causal=False, **k)[0])
+                if T > n:                          # right padding: never read by a valid position
+                    parts.append(query.new_zeros(1, T - n, query.shape[1], value.shape[-1]))
+                rows.append(torch.cat(parts, 1))
+            return torch.cat(rows, 0), None
         if not getattr(attention_mask, "_jm_bidir", False):
             return _prev_sdpa_e2(module, query, key, value, attention_mask, *a, **k)
         k.pop("is_causal", None)
@@ -1325,14 +1377,18 @@ def _bidir_pre_e2(mod, args, kwargs):
     if len(rows) != B:
         raise ValueError(f"E2 prefix-bidir: {len(rows)} prefix rows for a batch of {B}")
     marker = torch.tensor(rows, dtype=torch.long, device=x.device)
-    marker._jm_bidir, marker._jm_rows = True, rows
+    rows3 = getattr(mod, "_jm_obid_rows3", None)
+    if rows3 is None:
+        marker._jm_bidir, marker._jm_rows = True, rows
+    else:                                          # obid options mode: not a _jm_bidir marker (see _sdpa_e2)
+        marker._jm_bidir, marker._jm_obid, marker._jm_rows, marker._jm_rows3 = False, True, rows, rows3
     lin = None if (am is None or T == 1 or bool((am == 1).all())) else am[:, -T:].contiguous()
     kwargs["attention_mask"] = {"full_attention": marker, "linear_attention": lin}
     return args, kwargs
 
 
 @contextlib.contextmanager
-def _prefix_bidir_scope(model, attention_mask, option_span_end, option_mask):
+def _prefix_bidir_scope(model, attention_mask, option_span_end, option_mask, option_span_start=None):
     """Inside: the text model's forward runs full-attention layers prefix-bidirectional. No-op when the env is unset."""
     if not _prefix_bidir_on():
         yield
@@ -1352,8 +1408,18 @@ def _prefix_bidir_scope(model, attention_mask, option_span_end, option_mask):
     rows = [(min(int(p), int(m)), int(m)) for p, m in zip(P, n)] if n is not None else None
     if rows is None:
         raise ValueError("E2 prefix-bidir needs the 2D attention_mask (right padding)")
-    tm._jm_bidir_rows = rows
+    rows3 = None
+    if _prefix_bidir_mode() == "options":
+        if option_span_start is None:
+            raise ValueError("obid options mode needs option_span_start in the batch")
+        big = torch.full_like(option_span_start, 1 << 30)
+        S = torch.where(om, option_span_start, big).min(dim=1).values.tolist()
+        rows3 = [(min(int(s0), p), p, m) for s0, (p, m) in zip(S, rows)]
+        _OBID_STATS["scopes"] += 1
+        if _OBID_STATS["scopes"] in (1, 1000, 100000):
+            print(f"OBID_STATS scopes {_OBID_STATS['scopes']} calls {_OBID_STATS['calls']}", flush=True)
+    tm._jm_bidir_rows, tm._jm_obid_rows3 = rows, rows3
     try:
         yield
     finally:
-        tm._jm_bidir_rows = None
+        tm._jm_bidir_rows, tm._jm_obid_rows3 = None, None

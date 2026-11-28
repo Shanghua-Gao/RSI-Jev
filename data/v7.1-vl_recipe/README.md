@@ -1,9 +1,10 @@
 # v7.1-VL recipe
 
-v7.1-VL 4B is v7.0-VL's recipe on a larger corpus, with one change to the model: the early-exit
-heads normalise their queries and keys (aux QK-norm, below). It is one fine-tune of
-`Qwen/Qwen3.5-4B` (the Instruct model), 31,312 steps, one epoch, seed 17, on 4x H200 with DDP.
-No average and no second stage: the checkpoint the fit writes is the one the release packages.
+v7.1-VL 4B is v7.0-VL's recipe on a larger corpus, with one change to the model and two added
+training signals. It is one fine-tune of `Qwen/Qwen3.5-4B` (the Instruct model), 64,368 steps,
+one epoch, seed 17, on 4x H200 with DDP. No average and no second stage: the checkpoint the fit
+writes is the one the release packages. v7.1-VL 3B is that checkpoint cut at layer 20, with no
+retraining.
 
 What is the same as v7.0-VL ([`../v7.0-vl_recipe/`](../v7.0-vl_recipe/README.md)): option echo,
 prefix-bidirectional attention, own-token option pooling, exits at layers 12, 16, 20 and 32
@@ -17,44 +18,53 @@ What changed:
   per-head queries and keys are RMS-normalised and the scores scaled by a learned temperature
   `tau = 30 * sigmoid(qk_t)`, one per head, so no score exceeds 30 in magnitude. `qk_t` starts at
   `tau = sqrt(head_dim)`. The main head at layer 32 is unchanged. Without it, the auxiliary heads'
-  attention logits could grow until their gradients overflowed; with it, that cannot happen.
-- **AUXNAN guard** (`RSIJEV_AUXNAN_GUARD=1`). A step whose auxiliary-head gradient norm overflows
-  or is not finite skips the auxiliary update and resets the auxiliary heads' AdamW state; the
-  run stops if that happens on more than a quarter of the last 200 steps. In this run it never
-  fired.
-- **Sharded post-fit evaluation** (`fit_extra.eval_shard`): every rank scores a slice of the
-  post-fit evaluation, bitwise equal to rank 0 alone. It does not change the checkpoint.
-- **The corpus**: the data loop's sixteenth round, 1,592 sources (v7.0-VL: 977). One epoch is
-  2,003,935 rows drawn from 5,422,872 (49% image questions); the rest are on the drop list.
-- **The retention pool**: 18,265 rows used (of 20,525 built). It keeps the earlier rounds' trace
-  rows whose question is still in this round's training split with the same text, and adds
-  longest-first rows from 139,802 new greedy traces of `Qwen/Qwen3.5-4B`, made with the v7.0
-  tools (`train/v7.0/retention/`) and the same filters.
+  attention scores could grow until their gradients overflowed.
+- **A masked-token warm-up stage before the fit** (`RSIJEV_MSTG_*`). 1,000 steps of 32 text
+  training rows each: 20% of the tokens before the second option copy are replaced by token id
+  248061 (and the same tokens in the second copy), and each is predicted from the position before
+  it through the token embeddings, with the prefix-bidirectional attention on. The tower's layers
+  train at half the base learning rate (warm-up, then cosine) with their own optimiser; the fit
+  then starts from these weights with its own optimiser and data order.
+- **A deranged-definition stream** (`RSIJEV_RSW=1`, `rsijev/rsw.py`). Training questions whose
+  options carry distinct written definitions are repeated with the definitions permuted among the
+  option names; the right answer follows the definition, not the name. 240,389 such rows over the
+  fit (3.7346 per step), weighted like ordinary rows. Definitions for six families that had none
+  are in `rsijev/rsw_defs.json`; the stream skips the option sets of evaluation families.
+- **Repeated image rows** (`fit_extra.train_repeat_file`): 335,458 image questions appear twice.
+- **AUXNAN guard** (`RSIJEV_AUXNAN_GUARD=1`) and **sharded post-fit evaluation**
+  (`fit_extra.eval_shard`). The guard never fired in this run; the sharded evaluation does not
+  change the checkpoint.
+- **The corpus**: the data loop's seventeenth round, 1,650 sources (v7.0-VL: 977) with 379 image
+  roots. One epoch is 4,119,527 rows: 3,784,069 drawn from a 6,141,688-row corpus plus the
+  repeated image rows; 35% of the rows are image questions.
+- **The retention pool**: 37,547 rows. It keeps the earlier rounds' trace rows whose question is
+  still in this round's training split with the same text, and tops up from greedy traces of
+  `Qwen/Qwen3.5-4B` made with the v7.0 tools (`train/v7.0/retention/`) and the same filters.
 
 The training rows are not published; the spec keeps every setting and the source names, with
 directories replaced by placeholders.
 
 | spec | what | compute |
 |---|---|---|
-| `train.json` | the 4-GPU DDP fit | 4x H200, 111,835 s (31.1 h) train time |
+| `train.json` | the 4-GPU DDP fit, with the warm-up stage at its start | 4x H200, 161,715 s (44.9 h) train time |
 
 ## Code (`train/v7.1/`)
 
-`train/v7.1/` holds only the files that differ from `train/v7.0/`: `rsijev/arch.py` (aux
-QK-norm), `rsijev/fit.py` (aux QK-norm logging and resume, AUXNAN guard, `eval_shard`),
-`scripts/run_arm_lib.py` (sharded post-fit evaluation) and `SERVE_ENV`. Every other file the run
-used is byte-identical to the one in `train/v7.0/`; `SOURCES.sha256` lists original and vendored
-hashes. Build the tree once:
+`train/v7.1/` holds only the files that differ from `train/v7.0/`: `rsijev/arch.py` (aux QK-norm,
+log-only diagnostics, an alternative attention mode this run left off), `rsijev/fit.py` (warm-up
+stage, deranged-definition stream, repeat file, AUXNAN guard, `eval_shard`), `rsijev/rsw.py` and
+`rsijev/rsw_defs.json` (the stream), `scripts/run_arm_lib.py` (sharded post-fit evaluation) and
+`SERVE_ENV`. Every other file the run used is byte-identical to the one in `train/v7.0/`;
+`SOURCES.sha256` lists original and vendored hashes. Build the tree once:
 
 ```bash
 rm -rf build/v7.1 && mkdir -p build && cp -r train/v7.0 build/v7.1 && cp -r train/v7.1/. build/v7.1/
 ```
 
-The run also put a training-speed hook on `PYTHONPATH` that is not vendored: one batched
-prefix-bidirectional attention call per layer (flash kernels), Triton causal convolution, fixed
-linear-attention kernel configurations and a cache of the retention rows' encodings. Each was
-checked against the plain path on its first call; they change rounding, not the method. Without
-them the code above runs the plain path and is slower.
+The run also put a training-speed hook on `PYTHONPATH` that is not vendored: batched and flash
+prefix-bidirectional attention, sequence packing, Triton causal convolution, fixed
+linear-attention kernel configurations and a cache of the retention rows' encodings. They change
+rounding, not the method. Without them the code above runs the plain path and is slower.
 
 ## Environment
 
@@ -66,19 +76,22 @@ huggingface_hub 1.32.0, pillow 12.3.0, torchvision 0.22.1+cu128.
 export RSIJEV_OPTION_POOL_OWN_TOKENS=1   # the option readout pools only the option's own tokens
 export RSIJEV_AUX_QKNORM=1               # aux QK-norm, trained in from step 0
 export RSIJEV_AUXNAN_GUARD=1             # window 200, rate 0.25 (defaults)
-# RSIJEV_OPTION_ECHO and RSIJEV_PREFIX_BIDIR default to 1 in this code. Serving sets all three (SERVE_ENV).
+export RSIJEV_MSTG_STEPS=1000 RSIJEV_MSTG_ROWS=32 RSIJEV_MSTG_P=0.2 RSIJEV_MSTG_LRX=0.5 \
+       RSIJEV_MSTG_MASK=248061 RSIJEV_MSTG_MAXLEN=2048 RSIJEV_MSTG_TOK=16384   # warm-up stage
+export RSIJEV_RSW=1 RSIJEV_RSW_DEFS=1 RSIJEV_RSW_PER_STEP=3.7346                  # deranged-definition stream
+# RSIJEV_OPTION_ECHO and RSIJEV_PREFIX_BIDIR default to 1 in this code. Serving sets them and RSIJEV_AUX_QKNORM (SERVE_ENV).
 export PYTHONHASHSEED=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True TOKENIZERS_PARALLELISM=false
 ```
 
 ## Commands
 
 `D` is one data directory. Fill the placeholders in `train.json` first (`<corpus_dir>`,
-`<save_dir>`, `<step_ckpt_dir>`, `<train_drop_file>`, `<retention_pool>`, `<vision_root>`).
-Build the retention pool with `train/v7.0/retention/` as in v7.0-VL's recipe.
+`<save_dir>`, `<step_ckpt_dir>`, `<train_drop_file>`, `<train_repeat_file>`, `<retention_pool>`,
+`<vision_root>`). Build the retention pool with `train/v7.0/retention/` as in v7.0-VL's recipe.
 
 ```bash
 T=build/v7.1
-export PYTHONPATH=$PWD/$T/smokefix RSIJEV_OPTION_POOL_OWN_TOKENS=1 RSIJEV_AUX_QKNORM=1 RSIJEV_AUXNAN_GUARD=1
+export PYTHONPATH=$PWD/$T/smokefix   # plus the environment above
 export RSIJEV_EVAL_SUITE=D/eval_suite_v3 RSIJEV_EVAL_FINAL=D/eval_final_v3 RSIJEV_KG=D/eval_kg_v1_1 RSIJEV_CONTROL_CACHE=D/cache
 A="--runner $T/scripts/run_arm_isolated.py --code-dir $T --spec data/v7.1-vl_recipe/train.json \
    --name v7.1-vl-4b --out D/runs --model Qwen/Qwen3.5-4B --corpus D/corpus"
@@ -86,10 +99,11 @@ python $T/ddp_arm.py --check --world 4 $A
 torchrun --standalone --nproc_per_node 4 $T/ddp_arm.py $A
 ```
 
-Step checkpoints every 3,000 steps (and every 60 minutes) allow a resume. The fit writes
-`tower.safetensors`, `scorer.safetensors`, `aux_scorers.safetensors` (with `qk_t`) and
-`meta.json` to `save_dir`. Final step loss 1.3551.
+Step checkpoints every 3,000 steps (and every 60 minutes) allow a resume; the warm-up stage runs
+only on a fresh start. The fit writes `tower.safetensors`, `scorer.safetensors`,
+`aux_scorers.safetensors` (with `qk_t`) and `meta.json` to `save_dir`. Final step loss 0.2111.
 
-The package keeps the heads at 16, 20 and 32, sets `serve_env` to option echo,
-prefix-bidirectional attention and aux QK-norm, and carries the calibration and thresholds fitted
-on the development sets (`versions/v7.1-vl.md` §2).
+The 4B package keeps the heads at 16, 20 and 32; the 3B keeps layers 1–20, the layer-20 head as
+its main head and the layer-16 head. Both set `serve_env` to option echo, prefix-bidirectional
+attention and aux QK-norm and carry the calibration and thresholds fitted on the development sets
+(`versions/v7.1-vl.md` §2).

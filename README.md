@@ -30,9 +30,8 @@ experiment that failed on the way, is published with its numbers. The loop is th
 - **10 releases in TODO(days) days**, from v1.0 to v7.1-VL, each trained, evaluated and documented by the loop.
 - **TODO(801 + arms) experiments**, every one written up, failures included: [EXPLORE.md](EXPLORE.md).
 - **v6.1-VL 27B has the highest score on the Decision Index 0.3 public set: 65.64**, with `--effort auto`. The official score is pending.
-- **v7.0-VL 4B scores 60.63 on the public Decision Index 0.3**, up from 50.98 for v6.1-VL 4B.
-- **v7.0-VL 3B**, the 4B cut at layer 20, scores 60.01 at two thirds of its latency.
-- **v7.1-VL 4B**, v7.0-VL's method on a 1,592-source corpus: +1.08 on our pick set (gold3 answer key) and +1.46 on the release read against v7.0-VL; Decision Index 0.3 TODO(DI).
+- **v7.1-VL 4B scores 62.22 on the public Decision Index 0.3**, up from 60.61 for v7.0-VL 4B.
+- **v7.1-VL 3B**, the 4B cut at layer 20, scores 61.70 at two thirds of its latency.
 
 <p align="center">
   <picture>
@@ -57,7 +56,7 @@ how many layers a request uses (latency measured on v7.0-VL, the same architectu
 | `high` | 32 | 42 / 117 ms | knowledge, multi-step reasoning, code |
 | `auto` | 16, 20 or 32 | 41 / 85 ms | mixed traffic: stops at the first layer that is confident enough |
 
-v7.0-VL 3B is the same model cut at layer 20: `low` stops at 16, `medium` and `high` at 20.
+v7.1-VL 3B is the same model cut at layer 20: `low` stops at 16, `medium` and `high` at 20.
 v6.1-VL 27B has the same levels at layers 48, 56 and 64.
 
 Fast when it's easy, deep when it's hard. Which tasks need which depth:
@@ -76,7 +75,7 @@ pip install "rsi-jev[fast,vision] @ git+https://github.com/Shanghua-Gao/RSI-Jev"
 rsi-jev serve v7.1-vl-4b --effort auto --port 8000
 ```
 
-`rsi-jev serve v7.1-vl-3b` serves the 3B (TODO(size) GB). On a 96 GB GPU, `rsi-jev serve v6.1-vl-27b --effort auto` serves the 27B.
+`rsi-jev serve v7.1-vl-3b` serves the 3B (6.8 GB). On a 96 GB GPU, `rsi-jev serve v6.1-vl-27b --effort auto` serves the 27B.
 
 On an Apple Silicon Mac (the 3B runs in about 2 GB) or on Linux, nothing else needs to be installed first:
 `curl -fsSL https://github.com/Shanghua-Gao/RSI-Jev/releases/latest/download/install.sh | sh`, then
@@ -110,9 +109,9 @@ response reports which layer answered and how confident it was. Options and limi
 
 | Model | Input | Decision Index 0.3 | Decision Index 0.2.1 | Held-out set | |
 |---|---|---|---|---|---|
-| **v7.1-VL-4B** | text, images | TODO(DI 0.3) | TODO(DI 0.2.1) | – | [🤗](https://huggingface.co/shgao/rsi-jev-v7.1-vl-4b) |
-| v7.1-VL-3B | text, images | TODO(DI 0.3) | TODO(DI 0.2.1) | – | [🤗](https://huggingface.co/shgao/rsi-jev-v7.1-vl-3b) |
-| v7.0-VL-4B | text, images | 60.63 | 59.63 | **0.811** | [🤗](https://huggingface.co/shgao/rsi-jev-v7.0-vl-4b) |
+| **v7.1-VL-4B** | text, images | 62.22 | 61.01 | – | [🤗](https://huggingface.co/shgao/rsi-jev-v7.1-vl-4b) |
+| v7.1-VL-3B | text, images | 61.70 | 60.32 | – | [🤗](https://huggingface.co/shgao/rsi-jev-v7.1-vl-3b) |
+| v7.0-VL-4B | text, images | 60.61 | 59.61 | **0.811** | [🤗](https://huggingface.co/shgao/rsi-jev-v7.0-vl-4b) |
 | v7.0-VL-3B | text, images | 60.01 | 58.84 | 0.797 | [🤗](https://huggingface.co/shgao/rsi-jev-v7.0-vl-3b) |
 | v6.1-VL-27B, `auto` | text, images | **65.64** | **64.92** | 0.808 | [🤗](https://huggingface.co/shgao/rsi-jev-v6.1-vl-27b) |
 | v6.1-VL-4B | text, images | 50.98 | 50.74 | 0.729 | [🤗](https://huggingface.co/shgao/rsi-jev-v6.1-vl-4b) |
@@ -132,12 +131,12 @@ is our zero-shot check: no release trained on it. The 4B and smaller are fine-tu
 Base; v6.0-VL and v6.1-VL 4B run the whole Qwen3.5-4B-Base and can answer at layer 16, 20 or 32
 of it. v7.0-VL 4B starts from the instruction-tuned Qwen3.5-4B, repeats the options and reads
 them with attention that runs both ways over the prompt; it answers at layer 16, 20 or 32 the same
-way. v7.0-VL 3B is v7.0-VL 4B cut at layer 20, with no retraining. v7.1-VL 4B is v7.0-VL's method on
-a larger corpus, with normalised queries and keys in its early-exit heads; it was read on our
-own evaluation, not on the held-out set. v6.1-VL 27B is fine-tuned from Qwen3.8-27B and answers at layer 48, 56 or 64. Every
+way. v7.0-VL 3B is v7.0-VL 4B cut at layer 20, with no retraining. v7.1-VL is v7.0-VL's method on
+a larger corpus with two added training signals and normalised queries and keys in its early-exit
+heads, at 4B and cut at layer 20 (3B); it was read on our own evaluation, not on the held-out set. v6.1-VL 27B is fine-tuned from Qwen3.8-27B and answers at layer 48, 56 or 64. Every
 number, caveat and per-benchmark score is in the [release records](versions/).
 
-- **TODO(date) · v7.1-VL 4B** trains v7.0-VL's method on the data loop's sixteenth round, 1,592 sources. Pick set (gold3) +1.08, release read +1.46 against v7.0-VL; one image benchmark, BLINK-Twice, drops. Decision Index 0.3 TODO(DI).
+- **TODO(date) · v7.1-VL 4B and 3B** train v7.0-VL's method on the data loop's seventeenth round, 1,650 sources. Decision Index 0.3 60.61 → 62.22 (4B) and 60.01 → 61.70 (3B); lower than v7.0-VL on our new-domain set.
 - **2026-11-06 · v7.0-VL 3B** is v7.0-VL 4B cut at layer 20, no retraining: the 4B's answers at `medium`, 3.30B parameters. Decision Index 0.3 60.01.
 - **2026-11-05 · v7.0-VL 4B** reads the options in a new way (option echo, prefix-bidirectional attention) and is trained once on 2.76M examples. Decision Index 0.3 50.98 → 60.63.
 - **2026-10-08 · v6.1-VL 27B** brings the same method to Qwen3.8-27B. Decision Index 0.3 public set 65.64 with `auto`.
@@ -199,11 +198,12 @@ with why each failed, are in [EXPLORE.md](EXPLORE.md); the reinforcement-learnin
 | repeat the option list once and read the second copy; let the prompt and the options attend both ways | our 4B pick set +3.5 and +2.6, +3.8 over v6.1-VL together with an option-order consistency loss | what the readout sees mattered more than ~150 later loss and schedule variants |
 | start from the instruction-tuned model, keep the base model's reasoning traces as a training signal | held level at 4B, +1.78 at 2B | reasoning stays a training-time teacher; nothing is generated at inference |
 | data rounds 7 to 12: each round's weakest families get training data built from public train splits | Decision Index 0.3 53.06 → 60.62 | targeted data moves its targets and dilutes the rest; rounds are judged per benchmark |
-| **v7.0-VL** | Decision Index 0.3 **60.63**, held-out **0.811** | **4B: option echo and prefix-bidirectional attention, instruction-tuned start, one end-to-end run** |
+| **v7.0-VL** | Decision Index 0.3 **60.61** on the released files, held-out **0.811** | **4B: option echo and prefix-bidirectional attention, instruction-tuned start, one end-to-end run** |
 | **v7.0-VL 3B** | Decision Index 0.3 **60.01**, held-out **0.797**, median latency 19.6 ms against 29.4 ms | **3B: v7.0-VL 4B cut at layer 20, no retraining** |
-| data rounds 13 to 16: new-domain breadth, 977 → 1,592 sources | – | the corpus grows by breadth; round 15's early-exit heads overflowed in training |
+| data rounds 13 to 17: new-domain breadth, 977 → 1,650 sources | – | the corpus grows by breadth; round 15's early-exit heads overflowed in training |
 | normalise the early-exit heads' queries and keys, bounded temperature | the overflow cannot recur | a training-stability fix, the main head unchanged |
-| **v7.1-VL** | pick set (gold3) **+1.08**, release read **+1.46** against v7.0-VL; new-domain set level | **4B: v7.0-VL's method on round 16, aux QK-norm** |
+| a masked-token warm-up before the fit; option definitions swapped among option names, the answer following the definition | – | from the method line, joined the recipe in round 17 |
+| **v7.1-VL** | Decision Index 0.3 **62.22** (4B) and **61.70** (3B); pick set (gold3, `high`) +1.05 against v7.0-VL 4B; new-domain set −0.0144 | **4B and 3B: v7.0-VL's method on round 17, aux QK-norm** |
 
 </details>
 

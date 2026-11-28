@@ -161,6 +161,11 @@ class FitConfig:
     # ...]} of training questions whose encoded length exceeds cap (jobs/a120/cap/lenchk_a120.py). Listed questions are removed
     # before the data order is drawn; every listed pair must exist. "" = off (unchanged behaviour).
     train_drop_file: str = ""
+    # Repeat file: JSON {"mode": "extra"|"total", "repeat": [[case_id, question_key, n],
+    # ...]}. Listed training questions are expanded deterministically BEFORE the data order is drawn: "extra" -> 1 + n copies
+    # (n >= 0), "total" -> n copies (n >= 1); unlisted = 1x. After train_drop_file; a pair listed twice, also dropped or not
+    # in the corpus raises. The MSTG / RSW stack streams keep the un-repeated rows. "" = off (unchanged behaviour).
+    train_repeat_file: str = ""
     adam_fused: bool = False
     # S4 (arch_goal_plan): supervised LISTWISE relevance loss. Cases whose source starts with listwise_source are
     # grouped by case_id prefix before '#' (one query's candidates); every listwise_every steps one group of up to
@@ -479,6 +484,272 @@ def _bucketed_stream(pairs, order, n, batch_size, k, rng) -> list[int]:
     return out
 
 
+def _mstg_row(tokenizer, st: dict, c, q, enc, rng):
+    """MSTG: one masked row -> (encoded row with masked input_ids, target positions, target ids), or None when the row is skipped."""
+    from .encode import encode_question as _eq, option_permutation as _op, render as _rn
+    order = _op(q, enc, rng)
+    e = dict(_eq(tokenizer, c.state, q, enc, order=order))
+    ids = list(e["input_ids"])
+    if len(ids) > st["maxlen"]:
+        return None
+    tk = lambda s: tokenizer(s, add_special_tokens=False)["input_ids"]
+    end = len(ids) - len(tk(_rn(c.state, q, enc, order)[1][-1]))            # end of the option blocks (= before the cue)
+    hdr = st["hdr"]; H = len(hdr)
+    h = next((i for i in range(end - H, -1, -1) if ids[i:i + H] == hdr), -1)
+    if h >= 0:                                                              # echo row: [..A][copy1][hdr][copy2][cue]
+        L = end - h - H
+        if L <= 0 or h - L < 1 or ids[h - L:h] != ids[h + H:end]:
+            st["n_bad"] += 1
+            return None
+        elig, mirror = range(1, h), (lambda i: i + L + H if i >= h - L else None)
+    else:
+        elig, mirror = range(1, end), (lambda i: None)
+    pos = []
+    for i in elig:
+        if rng.random() < st["p"]:
+            pos.append(i)
+            m = mirror(i)
+            if m is not None and not st["nomirror"]:
+                pos.append(m)
+    if not pos:
+        return None
+    pos.sort()
+    tgt = [ids[i] for i in pos]
+    for i in pos:
+        ids[i] = st["mask"]
+    e["input_ids"] = ids
+    return e, pos, tgt
+
+
+def _mstg_nll(h, W, tgt):
+    """MSTG: (sum CE, n correct) of targets from states h (n, H) @ W^T (bf16 matmul, fp32 softmax)."""
+    lg = (h.to(W.dtype) @ W.T).float()
+    lp = torch.log_softmax(lg, dim=-1).gather(1, tgt[:, None]).squeeze(1)
+    return -lp.sum(), (lg.argmax(-1) == tgt).sum()
+
+
+def _mstg_batch(model, tokenizer, rows, W, max_options, device, dev_type, bf16, bidir=True):
+    """MSTG: (sum CE, n correct, n targets) of one micro-batch under the serve mask (bidir=False: plain causal)."""
+    import contextlib
+    from .arch import _prefix_bidir_scope as _pb
+    from .encode import collate as _col
+    b = _col(tokenizer, [r[0] for r in rows], max_options=max_options, device=device)
+    ids, am = b["input_ids"], b["attention_mask"]
+    scope = _pb(model, am, b["option_span_end"], b["option_mask"], option_span_start=b.get("option_span_start")) if bidir else contextlib.nullcontext()   # span start for obid options mode (ignored when RSIJEV_PREFIX_BIDIR_MODE unset/full)
+    with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=bf16), scope:
+        fin = model.tower(input_ids=ids, attention_mask=am).last_hidden_state
+    bi = torch.tensor([j for j, r in enumerate(rows) for _ in r[1]], device=device)
+    pi = torch.tensor([i for r in rows for i in r[1]], device=device)
+    tg = torch.tensor([x for r in rows for x in r[2]], device=device)
+    h = fin[bi, pi - 1]                                                     # MNTP: the state BEFORE the masked position predicts it
+    tot, cor = h.new_zeros((), dtype=torch.float32), 0
+    with torch.autocast(dev_type, enabled=False):
+        for a in range(0, h.shape[0], 1024):
+            s_, c_ = torch.utils.checkpoint.checkpoint(_mstg_nll, h[a:a + 1024], W, tg[a:a + 1024], use_reentrant=False)
+            tot = tot + s_; cor = cor + c_
+    return tot, cor, int(tg.numel())
+
+
+def _mstg_mbs(rows, budget: int):
+    """MSTG: length-sorted micro-batches of <= budget padded tokens."""
+    rows = sorted(rows, key=lambda r: len(r[0]["input_ids"]))
+    out, cur = [], []
+    for r in rows:
+        if cur and len(r[0]["input_ids"]) * (len(cur) + 1) > budget:
+            out.append(cur); cur = []
+        cur.append(r)
+    return out + [cur] if cur else out
+
+
+def _mstg_eval(model, tokenizer, st, W, max_options, device, dev_type, bf16, bidir=True):
+    was = model.training
+    model.eval()
+    s = c = n = 0.0
+    with torch.no_grad():
+        for mb in _mstg_mbs(st["fresh"], st["tok"]):
+            a, b_, k = _mstg_batch(model, tokenizer, mb, W, max_options, device, dev_type, bf16, bidir)
+            s += float(a); c += float(b_); n += k
+    model.train(was)
+    return s / max(1.0, n), c / max(1.0, n), int(n)
+
+
+def _mstg_stage(model, tokenizer, pairs, enc, cfg, seed: int, max_options, device, dev_type, W_dp: int = 1, R_dp: int = 0) -> None:
+    """MSTG: the stage. Weights change, every rng and the fit's optimiser state do not.
+    W_dp > 1 -> rows sharded per stage step, grads mean-reduced (= one rank's gradient); prints on rank 0."""
+    import builtins as _bi
+    print = _bi.print if R_dp == 0 else (lambda *a, **k: None)          # stage lines once
+    import hashlib, re, time as _t
+    E = _os.environ.get
+    N = int(E("RSIJEV_MSTG_STEPS", "0"))
+    st = {"rows": int(E("RSIJEV_MSTG_ROWS", "32")), "p": float(E("RSIJEV_MSTG_P", "0.2")), "lrx": float(E("RSIJEV_MSTG_LRX", "1.0")), "maxlen": int(E("RSIJEV_MSTG_MAXLEN", "2048")),
+          "tok": int(E("RSIJEV_MSTG_TOK", "16384")), "nomirror": E("RSIJEV_MSTG_NOMIRROR", "0") == "1", "n_bad": 0, "n_long": 0,
+          "hdr": tokenizer("\n\nOptions (again):", add_special_tokens=False)["input_ids"]}
+    mk = E("RSIJEV_MSTG_MASK", "")
+    st["mask"] = int(mk) if mk.lstrip("-").isdigit() else None
+    if st["mask"] is None or st["mask"] < 0 or not 0 < st["p"] < 1 or st["lrx"] < 0:
+        raise ValueError(f"RSIJEV_MSTG: bad setup mask {mk!r} p {st['p']} lrx {st['lrx']}")
+    bad = [c.case_id for c, _ in pairs if int(hashlib.sha256(c.case_id.encode()).hexdigest(), 16) % 10 == 0]
+    if bad:
+        raise ValueError(f"RSIJEV_MSTG: {len(bad)} guard rows (sha256 % 10 == 0) in fit pairs, e.g. {bad[0]}")
+    rs = _rng_state()
+    rng = random.Random(f"mstg:{seed}")
+    perm = list(range(len(pairs)))
+    rng.shuffle(perm)
+    st["fresh"], fc = [], set()
+    while len(st["fresh"]) < 64 and perm:
+        c, q = pairs[perm.pop()]
+        r = _mstg_row(tokenizer, st, c, q, enc, random.Random(f"mstgf:{seed}:{c.case_id}:{q.key}"))
+        if r is not None:
+            st["fresh"].append(r); fc.add(c.case_id)
+    perm = [i for i in perm if pairs[i][0].case_id not in fc]
+    if len(st["fresh"]) < 64 or len(perm) < N * st["rows"]:
+        raise ValueError(f"RSIJEV_MSTG: pool {len(perm)} rows < {N} x {st['rows']} or fresh {len(st['fresh'])} < 64")
+    pat = re.compile(r"(?:^|\.)layers\.(\d+)\.")
+    L = int(model.cfg.exit_layer)
+    _fu = bool(cfg.adam_fused) and str(device).startswith("cuda")
+    lo_n = int(cfg.lower_layers_n or 0)
+    is_lo = lambda n_: bool(lo_n) and int(pat.search(n_).group(1)) < lo_n
+    nps = [(n_, p_) for n_, p_ in model.tower.named_parameters() if p_.requires_grad and "visual" not in n_ and (m_ := pat.search(n_)) and int(m_.group(1)) < L]
+    ps = [p_ for _, p_ in nps]
+    lo, hi = [p_ for n_, p_ in nps if is_lo(n_)], [p_ for n_, p_ in nps if not is_lo(n_)]
+    lo_s = float(cfg.lower_layers_lr_scale) if lo_n else 1.0
+    groups = [{"params": hi, "lrs": 1.0}] + ([{"params": lo, "lrs": lo_s}] if lo else [])
+    opt = torch.optim.AdamW(groups, lr=cfg.lr_base * st["lrx"], weight_decay=cfg.weight_decay, **({"fused": True} if _fu else {}))
+    w0 = [(is_lo(n_), p_, p_.detach().to("cpu", torch.bfloat16)) for n_, p_ in nps]
+
+    def _dw(tag):
+        a_ = [0.0, 0.0]
+        for l_, p_, w_ in w0:
+            a_[int(l_)] += float((p_.detach().float() - w_.to(p_.device).float()).pow(2).sum())
+        print(f"    MSTG_DW stage {tag}: upper {a_[0] ** .5:.4f} lower {a_[1] ** .5:.4f} total {(a_[0] + a_[1]) ** .5:.4f}", flush=True)
+    W = _text_tower_embed(model).detach().to(torch.bfloat16)
+    bf = cfg.autocast_bf16
+    was = model.training
+    model.train(True)
+    print(f"    MSTG stage: {N} steps x {st['rows']} rows, p {st['p']}, mask id {st['mask']}, lr {cfg.lr_base * st['lrx']:.3g}, {len(ps)} tensors "
+          f"{sum(p_.numel() for p_ in ps):,} params (layers < {L}; layers < {lo_n} {sum(p_.numel() for p_ in lo):,} at lr x{lo_s}), pool {len(perm):,} of {len(pairs):,}, maxlen {st['maxlen']}, nomirror {st['nomirror']}", flush=True)
+    a = _mstg_eval(model, tokenizer, st, W, max_options, device, dev_type, bf)
+    b_ = _mstg_eval(model, tokenizer, st, W, max_options, device, dev_type, bf, bidir=False)
+    print(f"    MSTG_EVAL stage 0: fresh nll {a[0]:.4f} acc {a[1]:.4f} n {a[2]} | causal nll {b_[0]:.4f} acc {b_[1]:.4f}", flush=True)
+    nw = max(1, int(0.05 * N))
+    t0, cur, agg = _t.time(), 0, [0.0, 0.0, 0]
+    for s in range(N):
+        rows = []
+        while len(rows) < st["rows"]:
+            c, q = pairs[perm[cur]]; cur += 1
+            r = _mstg_row(tokenizer, st, c, q, enc, rng)
+            if r is None:
+                st["n_long"] += 1
+                continue
+            rows.append(r)
+        lr = cfg.lr_base * st["lrx"] * (min(1.0, (s + 1) / nw) if s < nw else 0.5 * (1 + math.cos(math.pi * (s - nw) / max(1, N - nw))))
+        for g_ in opt.param_groups:
+            g_["lr"] = lr * g_["lrs"]
+        nt = sum(len(r[1]) for r in rows)
+        for mb in _mstg_mbs(rows if W_dp == 1 else rows[R_dp::W_dp], st["tok"]):
+            tot, cor, k = _mstg_batch(model, tokenizer, mb, W, max_options, device, dev_type, bf)
+            ((tot / nt) if W_dp == 1 else (tot * W_dp / nt)).backward()
+            agg[0] += float(tot.detach()); agg[1] += float(cor); agg[2] += k
+        if W_dp > 1:                                              # mean over ranks = the one-rank gradient
+            _ddp_allreduce_grads(ps, W_dp)
+        gn = torch.nn.utils.clip_grad_norm_(ps, 1.0)
+        if not bool(torch.isfinite(gn)):
+            raise FloatingPointError(f"RSIJEV_MSTG: non-finite grad at stage step {s + 1}")
+        opt.step(); opt.zero_grad(set_to_none=True)
+        if ((s + 1) % 25 == 0 or s + 1 == N) and W_dp > 1:      # global train stats (every rank runs this)
+            import torch.distributed as _dist
+            a_ = torch.tensor(agg, dtype=torch.float64, device=ps[0].device)
+            _dist.all_reduce(a_)
+            agg = [float(a_[0]), float(a_[1]), int(round(float(a_[2])))]
+        if (s + 1) % 25 == 0 or s + 1 == N:
+            print(f"    MSTG stage {s + 1}: train nll {agg[0] / max(1, agg[2]):.4f} acc {agg[1] / max(1, agg[2]):.4f} targets {agg[2]} gnorm {float(gn):.3f} lr {lr:.3g} s/step {(_t.time() - t0) / (s + 1):.2f}", flush=True)
+            agg = [0.0, 0.0, 0]
+        if (s + 1) % 100 == 0 and s + 1 < N:
+            a = _mstg_eval(model, tokenizer, st, W, max_options, device, dev_type, bf)
+            print(f"    MSTG_EVAL stage {s + 1}: fresh nll {a[0]:.4f} acc {a[1]:.4f} n {a[2]}", flush=True)
+            _dw(s + 1)
+    a = _mstg_eval(model, tokenizer, st, W, max_options, device, dev_type, bf)
+    b_ = _mstg_eval(model, tokenizer, st, W, max_options, device, dev_type, bf, bidir=False)
+    print(f"    MSTG_EVAL stage {N}: fresh nll {a[0]:.4f} acc {a[1]:.4f} n {a[2]} | causal nll {b_[0]:.4f} acc {b_[1]:.4f}", flush=True)
+    _dw(N)
+    print(f"    MSTG done: {N} steps in {_t.time() - t0:.0f}s, rows used {cur}, skipped long/empty {st['n_long']}, skipped echo-mismatch {st['n_bad']}", flush=True)
+    opt.state.clear()
+    del opt, W, w0
+    for p_ in ps:
+        p_.grad = None
+    model.train(was)
+    _rng_restore(rs)
+    if str(device).startswith("cuda"):
+        torch.cuda.empty_cache()
+
+
+def _text_pairs(pairs, vis):
+    """the rows with no image (vision round) for the MSTG pool / RSW schedule; vis None -> pairs itself."""
+    if vis is None:
+        return pairs
+    out = [p for p in pairs if not vis.index.get(p[0].case_id, (None, []))[1]]
+    print(f"    stack streams on {len(out):,} text rows of {len(pairs):,} (vision round)", flush=True)
+    return out
+
+
+def _rsw_setup(pairs, seed: int, steps: int, batch_size: int) -> dict:
+    """RSW: schedule of deranged-definition stream rows; {"on": False} when RSIJEV_RSW != 1."""
+    if _os.environ.get("RSIJEV_RSW", "0") != "1":
+        return {"on": False}
+    from . import rsw as _r
+    if _os.environ.get("RSIJEV_RSW_DEFS", "0") == "1":
+        pairs, filled_ = _r.fill_defs(pairs)   # RSW: local rebind, stream rows only; the fit's main `pairs` is the caller's list, unchanged
+        print(f"    RSW defs filled {filled_}", flush=True)
+    draws, info = _r.schedule(pairs, int(seed), int(_os.environ.get("RSIJEV_RSW_CAP2", str(_r.CAP2))), int(_os.environ.get("RSIJEV_RSW_CAPK", str(_r.CAPK))))
+    if len(draws) < steps:
+        raise ValueError(f"RSIJEV_RSW: only {len(draws)} draws for {steps} steps")
+    exp_ = int(_os.environ.get("RSIJEV_RSW_EXPECT", "0"))
+    if exp_ and abs(len(draws) - exp_) > .05 * exp_:
+        raise ValueError(f"RSIJEV_RSW: {len(draws)} draws vs planned {exp_} (over 5%)")
+    ps_ = _os.environ.get("RSIJEV_RSW_PER_STEP")       # dose cap (draws per fit step), default off
+    if ps_:
+        n_ = int(round(float(ps_) * steps))
+        if n_ < steps:
+            raise ValueError(f"RSIJEV_RSW_PER_STEP {ps_}: {n_} draws < {steps} steps")
+        print(f"    RSW dose cap: {len(draws)} scheduled -> {min(n_, len(draws))} draws ({ps_}/step x {steps})", flush=True)
+        info = dict(info, draws_scheduled=len(draws), draws=min(n_, len(draws)))
+        draws = draws[:n_]
+    sl = _r.step_slice(draws, steps)
+    print(f"    RSW info {info}", flush=True)
+    return {"on": True, "seed": int(seed), "draws": draws, "slice": sl, "pairs": pairs, "bs": batch_size, "win": [0, 0, 0.0], "tot": {}, "rd": {}}
+
+
+def _rsw_term(model, tokenizer, st: dict, step: int, enc, max_options, device, dev_type: str, bf16: bool):
+    """RSW: (lam * CE) of this step's draws through the task path; None when no draw falls on this step."""
+    from . import rsw as _r
+    lo, hi = st["slice"][step]
+    W_r, R_r = int(st.get("W", 1)), int(st.get("R", 0))
+    ds = range(lo, hi) if W_r == 1 else range(lo, hi)[R_r::W_r]        # this rank's share of the step's draws
+    if len(ds) == 0:
+        return None
+    sel = []
+    for d in ds:
+        i, pi = st["draws"][d]; c, q = st["pairs"][i]
+        s_, q2, g_, o_ = _r.apply_derange(c, q, pi, st["seed"], d)
+        sel.append((s_, q2, g_, o_))
+    encoded = [encode_question(tokenizer, s_, q_, enc, order=o_) for s_, q_, _, o_ in sel]
+    batch = (st["vis"].collate(encoded, max_options) if st.get("vis") is not None else    # vision model input layout
+             collate(tokenizer, encoded, max_options=max_options, device=device))
+    with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=bf16):
+        logits = model(**batch)
+    logits = unpermute_logits(logits.float(), batch["option_perm"], batch["option_mask"])
+    logits = logits.masked_fill(~batch["option_mask"], float("-inf"))
+    lab = torch.tensor([g_ for _, _, g_, _ in sel], device=logits.device)
+    ce = torch.nn.functional.cross_entropy(logits, lab)
+    hit = (logits.detach().argmax(-1) == lab).tolist()
+    W_ = st["win"]; W_[0] += len(hit); W_[1] += sum(hit); W_[2] += float(ce.detach()) * len(hit)
+    for (s_, q_, _, _), h_ in zip(sel, hit):
+        a_ = st["tot"].setdefault(len(q_.options), [0, 0]); a_[0] += 1; a_[1] += int(h_)
+    for d_, h_ in zip(ds, hit):
+        f_ = st.setdefault("fam", {}).setdefault(st["pairs"][st["draws"][d_][0]][0].source, [0, 0]); f_[0] += 1; f_[1] += int(h_)
+    return ((len(sel) / st["bs"]) if W_r == 1 else (len(sel) * W_r / st["bs"])) * ce
+
+
 CKPT_FILES = ("meta.json", "scorer.safetensors", "tower.safetensors")
 
 
@@ -584,6 +855,52 @@ def _probe_loss(model, tokenizer, pairs, idx, enc, cfg: FitConfig, max_options, 
     loss = objective_loss(cfg.objective, logits, gold, progress=0.0, rl=cfg.rl, generator=None)
     model.train(was)
     return float(loss)
+
+
+# ---- AUXDIAG: log-only per-exit grad norm + attention score max ----
+_AUXDIAG_EVERY = (int(_os.environ.get("RSIJEV_AUX_DIAG_EVERY") or "50")
+                  if _os.environ.get("RSIJEV_AUX_DIAG") == "1" else 0)
+if _os.environ.get("RSIJEV_AUX_DIAG") == "1" and _AUXDIAG_EVERY < 1:
+    raise ValueError(f"RSIJEV_AUX_DIAG_EVERY must be >= 1, not {_AUXDIAG_EVERY}")
+
+
+@torch.no_grad()
+def _auxdiag_line(model, n: int, world: int, rank: int, device) -> None:
+    """AUXDIAG: called by EVERY rank at printed step n (n % _AUXDIAG_EVERY == 0) after the grad all-reduce, before
+    guard/clip. Reads grads (float64 per-tensor norms) and the scorers' score max; the only collective is a MAX
+    all_reduce on a fresh tensor. Prints one line on rank 0. Changes no param, grad, optimizer state or RNG."""
+    from .arch import auxdiag_smax
+    sq = {}
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        nm = name[7:] if name.startswith("module.") else name
+        if nm.startswith("aux_scorers."):
+            k = "aux_" + nm.split(".")[1]
+        elif nm.startswith("scorer."):
+            k = "main"
+        else:
+            continue
+        acc = sq.setdefault(k, [])
+        if p.grad is not None:
+            acc.append(torch.linalg.vector_norm(p.grad.detach(), dtype=torch.float64))
+    gn = {k: (float(torch.linalg.vector_norm(torch.stack(v))) if v else 0.0) for k, v in sq.items()}
+    sm = auxdiag_smax(model)
+    ks = list(sm)
+    vals = [float(sm[k]) if sm[k] is not None else -1.0 for k in ks]
+    if world > 1 and ks:
+        import torch.distributed as dist
+        t = torch.tensor(vals, dtype=torch.float64, device=device)
+        dist.all_reduce(t, op=dist.ReduceOp.MAX)
+        vals = t.tolist()
+    if rank != 0:
+        return
+    g = lambda v: "na" if v is None or v == -1.0 else f"{v:.6g}"
+    aux = sorted((k for k in gn if k.startswith("aux_")), key=lambda k: int(k[4:]))
+    parts = [f"gn_{k}={g(gn[k])}" for k in aux] + ([f"gn_main={g(gn['main'])}"] if "main" in gn else [])
+    sv = dict(zip(ks, vals))
+    parts += [f"smax_{k}={g(sv[k])}" for k in ks if k != "main"] + ([f"smax_main={g(sv['main'])}"] if "main" in sv else [])
+    print(f"    AUXDIAG step {n} " + " ".join(parts), flush=True)
 
 
 # ---- lad2 port: verbatim rt9 helpers ----
@@ -716,14 +1033,15 @@ _CKPT_KEYS = ("ckpt_every", "ckpt_dir", "ckpt_keep", "ckpt_minutes", "print_ever
 _EFF_DEFAULTS = {"nonfinite_skip_max": 0, "aux_zloss": 0.0, "aux_detach_tower": False,
                  # A94b keyv1 port
                  "conf_rank_coef": 0.0, "conf_rank_margin_temp": 1.0, "conf_rank_kl_gate": 0.20,
-                 "conf_rank_start": 0.0, "canonical_order_sources": "", "grad_accum_short": 0}
+                 "conf_rank_start": 0.0, "canonical_order_sources": "", "grad_accum_short": 0,
+                 "train_repeat_file": ""}
 
 
-def _ckpt_fingerprint(model, cfg: "FitConfig", seed: int, n_pairs: int, skip=()) -> str:
+def _ckpt_fingerprint(model, cfg: "FitConfig", seed: int, n_pairs: int) -> str:
     import dataclasses, hashlib, json
     c = {k: v for k, v in dataclasses.asdict(cfg).items() if k not in _CKPT_KEYS
          and not (k in _EFF_DEFAULTS and v == _EFF_DEFAULTS[k])}
-    shapes = [(n, list(p.shape)) for n, p in model.named_parameters() if p.requires_grad and n not in skip]
+    shapes = [(n, list(p.shape)) for n, p in model.named_parameters() if p.requires_grad]
     blob = json.dumps({"cfg": c, "seed": seed, "n_pairs": n_pairs, "shapes": shapes}, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
@@ -785,110 +1103,17 @@ def _ckpt_save(root, step_done: int, fp: dict, model, opt, sched, loop: dict, ke
     print(f"    step_ckpt: saved {dst} (keep {keep})", flush=True)
 
 
-# QK-ADD code shas (ckpt_resume.code_sha of rsijev/*.py) of the non-QK trees whose step ckpts may be resumed with qk_t added
-_AUXQK_ADD_CODE = {"7455c48188bcf4d1": "the non-QK tree of the previous round",
-                   "59921483d82988d6": "the v7.0-VL training tree"}
-
-
-def _auxqk_add_names(model) -> list:
-    """QK-ADD: the qk_t param names of this model (aux scorers built with RSIJEV_AUX_QKNORM=1); [] when the env is unset."""
-    if _os.environ.get("RSIJEV_AUX_QKNORM") != "1":
-        return []
-    return [n for n, p in model.named_parameters() if p.requires_grad and n.startswith("aux_scorers.") and n.endswith(".qk_t")]
-
-
-def _auxqk_add_check(model, cfg, seed, n_pairs, saved: dict, now: dict, where: str, err) -> list:
-    """QK-ADD: a step ckpt that fails the fingerprint is accepted only when RSIJEV_AUX_QKNORM=1 adds qk_t params and the
-    ckpt's spec equals the fingerprint without them (data equal; code may differ). Returns the qk_t names, else raises err."""
-    qk = _auxqk_add_names(model)
-    if not qk:
-        raise ValueError(str(err)) from None
-    spec_x = _ckpt_fingerprint(model, cfg, seed, n_pairs, skip=set(qk))
-    if saved.get("spec") != spec_x or saved.get("data") != now.get("data"):
-        raise ValueError(f"{err} [QK-ADD: no; spec without qk_t {spec_x} vs saved {saved.get('spec')}, "
-                         f"data {now.get('data')} vs saved {saved.get('data')}]") from None
-    sc = saved.get("code")
-    if sc == now.get("code"):
-        why = "equal"
-    elif sc in _AUXQK_ADD_CODE:
-        why = f"= {_AUXQK_ADD_CODE[sc]} (allow-listed non-QK tree)"
-    elif _os.environ.get("RSIJEV_RESUME_IGNORE_CODE") == "1":
-        why = f"{sc} DIFFERS (RSIJEV_RESUME_IGNORE_CODE=1)"
-    else:
-        raise ValueError(f"{err} [QK-ADD: no; ckpt code {sc} is neither this tree's nor an allow-listed non-QK tree "
-                         f"{sorted(_AUXQK_ADD_CODE.items())}; set RSIJEV_RESUME_IGNORE_CODE=1 after review]") from None
-    print(f"    QK-ADD: {where} was written without aux QK-norm; spec without qk_t {spec_x} == saved, data equal, "
-          f"code {why}; adding {qk}", flush=True)
-    return qk
-
-
-def _auxqk_add_opt(sd: dict, model, opt, qk: list) -> dict:
-    """QK-ADD: remap a saved AdamW state_dict (no qk_t) onto this optimizer (qk_t in the aux group) BY NAME; drop the state of
-    the aux q/k paths and give qk_t none (both lazily re-created at step 0). Group hyperparams come from the saved groups."""
-    import re
-    names = {id(p): n for n, p in model.named_parameters()}
-    qks = set(qk)
-    rst = re.compile(r"aux_scorers\.\d+\.(?:q\.(?:weight|bias)|k\.(?:weight|bias)|attn\.in_proj_(?:weight|bias))")
-    sg = sd["param_groups"]
-    if len(sg) != len(opt.param_groups):
-        raise ValueError(f"QK-ADD: saved optimizer has {len(sg)} param groups, now {len(opt.param_groups)}")
-    new_state, new_groups, i, reset, kept = {}, [], 0, [], 0
-    for g_now, g_old in zip(opt.param_groups, sg):
-        if g_now.get("name") != g_old.get("name"):
-            raise ValueError(f"QK-ADD: param group {g_now.get('name')} != saved {g_old.get('name')}")
-        old = list(g_old["params"])
-        body = [p for p in g_now["params"] if names[id(p)] not in qks]
-        if len(body) != len(old):
-            raise ValueError(f"QK-ADD: group {g_now.get('name')} has {len(body)} non-qk_t params, saved {len(old)}")
-        oi, ids = iter(old), []
-        for p in g_now["params"]:
-            n = names[id(p)]
-            if n in qks:
-                if g_now.get("name") != "aux":
-                    raise ValueError(f"QK-ADD: {n} is not in the aux group")
-            else:
-                o = next(oi)
-                st = sd["state"].get(o)
-                if st is not None and "exp_avg" in st and tuple(st["exp_avg"].shape) != tuple(p.shape):
-                    raise ValueError(f"QK-ADD: saved state for {n} has shape {tuple(st['exp_avg'].shape)} != {tuple(p.shape)}")
-                if rst.fullmatch(n):
-                    if g_now.get("name") != "aux":
-                        raise ValueError(f"QK-ADD: reset param {n} is not in the aux group")
-                    reset.append(n)
-                elif st is not None:
-                    new_state[i] = st
-                    kept += 1
-            ids.append(i)
-            i += 1
-        ng = dict(g_old)
-        ng["params"] = ids
-        new_groups.append(ng)
-    n_aux = len({n.split(".")[1] for n in qks})
-    if len(reset) != 6 * n_aux:
-        raise ValueError(f"QK-ADD: expected 6 q/k params per aux exit ({6 * n_aux}), found {len(reset)}: {reset}")
-    print(f"    QK-ADD: optimizer remapped by name: {kept} params keep their AdamW state; {len(reset)} aux q/k params reset "
-          f"({sorted(reset)}); {len(qks)} qk_t new", flush=True)
-    return {"state": new_state, "param_groups": new_groups}
-
-
-def _ckpt_load(d, model, opt, sched, qk_add=None) -> dict:
+def _ckpt_load(d, model, opt, sched) -> dict:
     state = torch.load(d / "state.pt", map_location="cpu", weights_only=False)
     params = dict(model.named_parameters())
     bufs = dict(model.named_buffers())
-    if qk_add is not None:                                           # QK-ADD
-        tr = {n for n, p in params.items() if p.requires_grad}
-        miss, unexp = sorted(tr - set(state["params"])), sorted(set(state["params"]) - tr)
-        if miss != sorted(qk_add) or unexp:
-            raise ValueError(f"QK-ADD: ckpt keys: missing {miss[:8]} (allowed only {sorted(qk_add)}), unexpected {unexp[:8]}")
-        print(f"    QK-ADD: params loaded except {sorted(qk_add)} (kept at init, tau "
-              f"{[round(float(30.0 * torch.sigmoid(params[n].detach()).max()), 3) for n in sorted(qk_add)]})", flush=True)
     with torch.no_grad():
         for n, v in state["params"].items():
             params[n].copy_(v.to(params[n].device, params[n].dtype))
         for n, v in state["buffers"].items():
             if n in bufs:
                 bufs[n].copy_(v.to(bufs[n].device, bufs[n].dtype))
-    opt.load_state_dict(state["opt"] if qk_add is None else _auxqk_add_opt(state["opt"], model, opt, qk_add))
+    opt.load_state_dict(state["opt"])
     sched.load_state_dict(state["sched"])
     state["loop"]["_rng"] = state["rng"]
     loop = state["loop"]
@@ -1163,14 +1388,64 @@ def fit(model, tokenizer, cases: Sequence[Case], enc: EncodeConfig, cfg: FitConf
     if cfg.train_drop_file:
         import json as _json
         _dj = _json.load(open(cfg.train_drop_file))
-        _dk = {(cid, k) for cid, k in _dj["drop"]}
-        if len(_dk) != int(_dj["n_drop"]) or cfg.group_case_questions:
-            raise ValueError(f"train_drop_file: {len(_dk)} unique pairs vs n_drop {_dj['n_drop']} (group_case_questions unsupported)")
+        _dl = [(cid, k) for cid, k in _dj["drop"]]
+        _dk = set(_dl)
+        _ndup = len(_dl) - len(_dk)
+        if int(_dj["n_drop"]) not in (len(_dl), len(_dk)) or cfg.group_case_questions:
+            raise ValueError(f"train_drop_file: {len(_dk)} unique / {len(_dl)} listed pairs vs n_drop {_dj['n_drop']} (group_case_questions unsupported)")
+        if _ndup:
+            print(f"    WARNING train_drop_file: n_dup {_ndup:,} duplicate listed pairs ({len(_dl):,} listed -> {len(_dk):,} unique)", flush=True)
+        _docc = {}
+        for p in pairs:
+            _kp = (p[0].case_id, p[1].key)
+            if _kp in _dk:
+                _docc[_kp] = _docc.get(_kp, 0) + 1
+        _dmiss = sorted(k for k in _dk if k not in _docc)
+        if _dmiss:
+            raise ValueError(f"train_drop_file: {len(_dmiss)} of {len(_dk)} unique listed pairs not in the corpus, e.g. {_dmiss[0]} (file does not match the corpus)")
         _n0 = len(pairs)
         pairs = [p for p in pairs if (p[0].case_id, p[1].key) not in _dk]
-        if _n0 - len(pairs) != len(_dk):
-            raise ValueError(f"train_drop_file: removed {_n0 - len(pairs)} of {len(_dk)} listed pairs (file does not match the corpus)")
+        if _n0 - len(pairs) != sum(_docc.values()):
+            raise ValueError(f"train_drop_file: removed {_n0 - len(pairs)} vs {sum(_docc.values())} corpus occurrences of {len(_dk)} unique listed pairs")
+        if sum(_docc.values()) != len(_dk):
+            print(f"    train_drop_file: {len(_dk):,} unique pairs occur {sum(_docc.values()):,} times in the corpus (duplicate corpus rows)", flush=True)
         print(f"    train_drop_file cap {_dj['cap']}: dropped {len(_dk):,} of {_n0:,} training questions -> {len(pairs):,}", flush=True)
+    _stack_pairs = pairs        # the MSTG / RSW streams use the rows before train_repeat_file
+    if cfg.train_repeat_file:
+        import json as _json
+        _rj = _json.load(open(cfg.train_repeat_file))
+        _rmode = _rj.get("mode")
+        if cfg.group_case_questions:
+            raise ValueError("train_repeat_file: group_case_questions unsupported")
+        if _rmode not in ("extra", "total"):
+            raise ValueError(f"train_repeat_file: mode {_rmode!r} must be 'extra' or 'total'")
+        _rk = {}
+        for _e in _rj["repeat"]:
+            _cid, _qk, _n = _e
+            if isinstance(_n, bool) or not isinstance(_n, int) or _n < (0 if _rmode == "extra" else 1):
+                raise ValueError(f"train_repeat_file: bad count {_n!r} for {(_cid, _qk)} (mode {_rmode})")
+            if (_cid, _qk) in _rk:
+                raise ValueError(f"train_repeat_file: pair {(_cid, _qk)} listed twice")
+            _rk[(_cid, _qk)] = _n + 1 if _rmode == "extra" else _n
+        if cfg.train_drop_file and set(_rk) & _dk:
+            raise ValueError(f"train_repeat_file: {len(set(_rk) & _dk)} pairs are also in train_drop_file")
+        _rocc = {}
+        _rp = []
+        for p in pairs:
+            _kp = (p[0].case_id, p[1].key)
+            _m = _rk.get(_kp, 1)
+            if _kp in _rk:
+                _rocc[_kp] = _rocc.get(_kp, 0) + 1
+            _rp.extend([p] * _m)
+        _rmiss = sorted(k for k in _rk if k not in _rocc)
+        if _rmiss:
+            raise ValueError(f"train_repeat_file: {len(_rmiss)} of {len(_rk)} listed pairs not in the corpus, e.g. {_rmiss[0]}")
+        _rexp = sum((_rk[k] - 1) * c for k, c in _rocc.items())
+        if len(_rp) != len(pairs) + _rexp:
+            raise ValueError(f"train_repeat_file: expanded {len(_rp)} != {len(pairs)} + {_rexp}")
+        print(f"    train_repeat_file: {len(_rk):,} listed pairs ({sum(_rocc.values()):,} corpus rows), mode {_rmode}: "
+              f"+{_rexp:,} rows, {len(pairs):,} -> {len(_rp):,} training questions", flush=True)
+        pairs = _rp
     order = list(range(len(pairs)))
     random.Random(osd).shuffle(order)          # data order is part of the CRN
     if cfg.group_case_questions:
@@ -1371,12 +1646,11 @@ def fit(model, tokenizer, cases: Sequence[Case], enc: EncodeConfig, cfg: FitConf
                   flush=True)
         d, meta = _ckpt_latest(ck_root)
         if d is not None:
-            _qk_add = None
             try:
                 CR._compare(meta.get("parts") or {"spec": meta.get("fingerprint")}, ck_fp, f"step ckpt {d}")
-            except CR.FingerprintMismatch as e:                      # QK-ADD: only a non-QK ckpt under RSIJEV_AUX_QKNORM=1
-                _qk_add = _auxqk_add_check(model, cfg, seed, len(pairs), meta.get("parts") or {}, ck_fp, f"step ckpt {d}", e)
-            lp = _ckpt_load(d, model, opt, sched, qk_add=_qk_add)
+            except CR.FingerprintMismatch as e:
+                raise ValueError(str(e)) from None
+            lp = _ckpt_load(d, model, opt, sched)
             start_step = int(meta["step_done"])
             cursor, ret_perm, ret_cur, lw_cur = lp["cursor"], lp["ret_perm"], lp["ret_cur"], lp["lw_cur"]
             last_ret_kl = lp.get("last_ret_kl")
@@ -1395,6 +1669,11 @@ def fit(model, tokenizer, cases: Sequence[Case], enc: EncodeConfig, cfg: FitConf
                   f"(fingerprint {ck_fp}); no ckpt to resume", flush=True)
         RS.install_signals()
     dp_params = [p for gr in opt.param_groups for p in gr["params"]] if W_dp > 1 else []
+    if int(_os.environ.get("RSIJEV_MSTG_STEPS", "0")) > 0 and start_step == 0:      # MSTG stage 0
+        _mstg_stage(model, tokenizer, _text_pairs(_stack_pairs, vis), enc, cfg, seed, max_options, device, dev_type0, W_dp, R_dp)
+    _rsw = _rsw_setup(_text_pairs(_stack_pairs, vis), seed, cfg.steps, cfg.batch_size)
+    if _rsw["on"]:                                    # DDP share + vision collate
+        _rsw.update(W=W_dp, R=R_dp, vis=vis)
     for step in range(start_step, cfg.steps):
         if stream is not None:
             idx = stream[cursor:cursor + cfg.batch_size]
@@ -1744,6 +2023,15 @@ def fit(model, tokenizer, cases: Sequence[Case], enc: EncodeConfig, cfg: FitConf
                                 use_reentrant=False))
                     ret_kl = torch.stack(kls).mean()
                     loss = loss + cfg.retention_kl * ret_kl
+                if _rsw["on"]:         # RSW: step-level deranged-definition stream (own schedule, task path); the head probe stays on main rows
+                    fo_, feat["on"] = feat.get("on"), False
+                    rs_ = _rsw_term(model, tokenizer, _rsw, step, enc, max_options, device, dev_type, cfg.autocast_bf16)
+                    feat["on"] = fo_
+                    if rs_ is not None:
+                        loss = loss + rs_
+                        aux_loss["rsw"] = rs_.detach()
+                    elif W_dp > 1:                 # same aux keys on every rank
+                        aux_loss["rsw"] = torch.zeros((), device=loss.device)
             mb_finite = bool(torch.isfinite(loss))
             if dp_gather and cr_step and not cr_gated:
                 import torch.distributed as _dist
@@ -1785,6 +2073,8 @@ def fit(model, tokenizer, cases: Sequence[Case], enc: EncodeConfig, cfg: FitConf
                 cr_acc = {"loss": float(cv_[0]) / W_dp, "pairs": int(round(float(cv_[1]))), "auc_num": float(cv_[2])}
         if _ainj and (step + 1) in _ainj:                               # AUXNAN inject, test hook
             _auxnan_inject(opt, _ainj[step + 1], step + 1)
+        if _AUXDIAG_EVERY and (step + 1) % _AUXDIAG_EVERY == 0:          # AUXDIAG: log-only, every rank calls
+            _auxdiag_line(model, step + 1, W_dp, R_dp, loss.device)
         logging = step % cfg.log_every == 0 or step == cfg.steps - 1
         if logging or nf_max or _ag is not None:
             # Pre-clip gradient norm per group and the largest finite logit: the
@@ -1913,6 +2203,13 @@ def fit(model, tokenizer, cases: Sequence[Case], enc: EncodeConfig, cfg: FitConf
             if cfg.ism_weight:
                 print(f"    ism_tot: swapped {ism_tot['n']} active {ism_tot['act']} "
                       f"({ism_tot['act'] / max(1, ism_tot['n']):.3f}) mean_hinge {ism_tot['hinge'] / max(1, ism_tot['n']):.4f}", flush=True)
+            if _rsw["on"]:
+                W_ = _rsw["win"]; n_ = max(1, W_[0])
+                print(f"    RSW_WIN{'' if W_dp == 1 else f' rank0/{W_dp}'} step {step + 1}: rows {W_[0]} acc {W_[1] / n_:.4f} ce {W_[2] / n_:.4f}", flush=True)
+                _rsw["win"] = [0, 0, 0.0]
+                print(f"    RSW_FAM step {step + 1}: " + " ".join(f"{k_}:{v_[1] / max(1, v_[0]):.3f}/{v_[0]}" for k_, v_ in sorted(_rsw.get("fam", {}).items())), flush=True)
+                _rsw["fam"] = {}
+                print(f"    RSW_TOT step {step + 1}: " + " ".join(f"K{k_} {v_[1] / max(1, v_[0]):.4f} n {v_[0]}" for k_, v_ in sorted(_rsw["tot"].items())), flush=True)
             print(f"    step {step + 1}/{cfg.steps} loss {float(loss.detach()):.4f}"
                   + (f" {terms}" if terms else "") + f" step_len {step_len} accum {n_acc_step} s/step {sps:.3f}"
                   + f" eta_h {sps * (cfg.steps - step - 1) / 3600:.2f} peak_gib {peak:.1f}"

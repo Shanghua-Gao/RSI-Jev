@@ -689,35 +689,36 @@ The pick set does not separate round 12 from `r10-v2i` (−0.60, interval includ
 index (60.62 vs 59.61) and our 30-family new-domain set (+0.012 [0.001, 0.023] at full depth) favour
 round 12. The release package of `r12-pv` reads 60.63 on DI 0.3.
 
-## From v7.0-VL to v7.1-VL (2026-11-05/11-23)
+## From v7.0-VL to v7.1-VL (2026-11-05/11-28)
 
 The data loop kept running on v7.0-VL's method, one end-to-end 4B run per round; the method line
-fixed one training failure. **TODO(arm count) arms** on the line to this release, one per distinct
-experiment id with a run record, a rerun once. Reads: "pick set" is our 4B selection set (133 task
-families), named with its answer-key edition (gold0 as published, gold3 with wrong gold answers
-relabelled or dropped); "new-domain set" is 30 test-only benchmarks, chance-corrected skill; both
-with paired 95% intervals, against v7.0-VL at effort high.
+fixed one training failure and added two training signals. **TODO(arm count) arms** on the line to
+this release, one per distinct experiment id with a run record, a rerun once. Reads: "pick set" is
+our 4B selection set (133 task families), named with its answer-key edition (gold0 as published,
+gold3 with wrong gold answers relabelled or dropped); "new-domain set" is 30 test-only benchmarks,
+chance-corrected skill; both with paired 95% intervals, against v7.0-VL at effort high unless
+noted. DI is the full Decision Index 0.2.1 run.
 
-- **Breadth went into the corpus, and the new-domain set did not move with it.** Rounds 13 to 16
-  grew the corpus from 977 to 1,592 sources with new-domain breadth as the priority. The pick set
-  rose; the new-domain set stayed level with v7.0-VL or below it in rounds 14 to 16.
+- **Breadth went into the corpus, and the new-domain set did not move with it.** Rounds 13 to 17
+  grew the corpus from 977 to 1,650 sources with new-domain breadth as the priority. The pick set
+  rose; the new-domain set stayed level with v7.0-VL or below it in rounds 14 to 17.
 - **Early-exit heads can blow up on their own.** In round 15's run the early-exit heads' gradient
   norm overflowed from step 13,893 (1e23 and up, the main head under 5), and skipping those
   updates did not stop it. Normalising their queries and keys with a bounded temperature (aux
-  QK-norm) did: the run resumed from step 13,262 with it and finished. Round 16 trained with it from
-  step 0, and its skip guard never fired.
-- **Image share is not a new-domain lever.** Round 16 raised image rows from 44% to 49% of the run
-  and cut generated rows; the pick set did not move against round 15 (−0.03), and on the new-domain
-  set its image benchmarks fell, mostly on one (BLINK-Twice).
+  QK-norm) did: the run resumed from step 13,262 with it and finished. Rounds 16 and 17 trained
+  with it from step 0, and their skip guard never fired.
+- **The pick set and the public index can disagree.** Round 16 read +1.08 on the pick set (gold3)
+  against v7.0-VL and was level on the new-domain set, but its full DI run read 58.34, below
+  v7.0-VL's 59.61; it was not shipped. Round 17, with the warm-up stage and the
+  deranged-definition stream, read 61.01.
 
-| arm | line | outcome | pick set | new-domain set vs v7.0-VL | what it was |
-|---|---|---|---|---|---|
-| `r14-pv` | data | not kept | – | −0.0164 [−0.0275, −0.0053] | round 14 on v7.0-VL's recipe |
-| `aux QK-norm` | method | kept | – | – | RMS-normalised queries and keys in the early-exit heads' option attention, `tau = 30 * sigmoid(qk_t)` |
-| `r15` | data | not shipped | gold3 64.63 (v7.0-VL 63.36) | −0.0097 [−0.0209, +0.0017] | round 15, 1,120 sources; resumed with aux QK-norm after the overflow |
-| `r16` | data | **shipped = v7.1-VL** | gold3 64.60, vs `r15` −0.03 [−0.97, +0.88], vs v7.0-VL +1.24 [+0.34, +2.19] | −0.0013 [−0.0126, +0.0106] (package) | round 16, 1,592 sources, 49% image rows, aux QK-norm from step 0, 31,312 steps |
+| arm | line | outcome | pick set | new-domain set vs v7.0-VL | DI 0.2.1 | what it was |
+|---|---|---|---|---|---|---|
+| `r14-pv` | data | not kept | – | −0.0164 [−0.0275, −0.0053] | – | round 14 on v7.0-VL's recipe |
+| `aux QK-norm` | method | kept | – | – | – | RMS-normalised queries and keys in the early-exit heads' option attention, `tau = 30 * sigmoid(qk_t)` |
+| `r15` | data | not shipped | gold3 64.63 (v7.0-VL 63.36) | −0.0097 [−0.0209, +0.0017] | 60.33 | round 15, 1,120 sources; resumed with aux QK-norm after the overflow |
+| `r16` | data | not shipped | gold3 package vs package +1.08 [+0.15, +2.06] (`auto`) | −0.0004 [−0.0118, +0.0113] (`auto`) | 58.34 | round 16, 1,592 sources, 49% image rows, aux QK-norm from step 0 |
+| `r17f` | data | **shipped = v7.1-VL** | gold3 package vs package +1.05 [+0.15, +1.96] | −0.0144 [−0.0260, −0.0028] | 61.01 | round 17 re-mixed: 1,650 sources, image rows repeated, with the masked-token warm-up and the deranged-definition stream, 64,368 steps |
 
-TODO(arm list): complete this table with every arm on the line from the run records.
-
-The pick-set figures above are the training runs' own reads; the release packages read +1.08
-(gold3, `auto`) and +1.05 (`high`) against v7.0-VL's package ([`versions/v7.1-vl.md`](versions/v7.1-vl.md)).
+TODO(arm list): complete this table with every arm on the line from the run records, including
+the method arms behind the warm-up stage and the deranged-definition stream.

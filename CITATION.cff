@@ -8,7 +8,7 @@ repository-code: "https://github.com/Shanghua-Gao/RSI-Jev"
 url: "https://huggingface.co/shgao"
 license: MIT
 version: v7.1-VL
-date-released: "2026-11-23"  # TODO(date): set on release
+date-released: "2026-11-28"  # TODO(date): set on release
 keywords:
   - typed-decisions
   - decision-model

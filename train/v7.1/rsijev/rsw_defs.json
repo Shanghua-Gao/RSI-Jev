@@ -1,0 +1,39 @@
+{
+ "gen_ghlab_mc": {
+  "bug report": "The issue describes the software misbehaving, such as an error, crash or result that differs from what was expected.",
+  "feature request": "The issue asks maintainers to add new functionality or an enhancement that the software does not yet provide.",
+  "question": "The issue seeks help, clarification or information about how the software works or how to use it."
+ },
+ "rel_asag3_grade_mc": {
+  "Incorrect": "The student answer is wrong or irrelevant, conveying none of the key content of the reference answer.",
+  "Partially correct": "The student answer conveys some of the reference answer's key content but leaves other content missing or mistaken.",
+  "Correct": "The student answer conveys all the key content of the reference answer accurately and completely."
+ },
+ "rel_aval_danger_mc": {
+  "Low": "The snowpack is generally well bonded and stable; avalanches are isolated events, mostly small and confined to extreme terrain.",
+  "Moderate": "The snowpack is weakly bonded only on some steep slopes; heavy loads may trigger avalanches, but very large natural releases are unlikely.",
+  "Considerable": "The snowpack is poorly bonded on many steep slopes; a single skier may trigger avalanches, and some sizeable natural releases can occur.",
+  "High": "The snowpack is poorly bonded on most steep slopes; triggering is likely even from light loads, with many large natural avalanches expected."
+ },
+ "rel_ctgov_stop": {
+  "poor enrollment": "The study ended because too few participants could be recruited or accrual was slower than planned.",
+  "safety concerns": "The study ended because of harm to participants, such as adverse events, toxicity or unacceptable risk.",
+  "lack of efficacy": "The study ended because the intervention failed to show the intended therapeutic benefit, including stopping for futility.",
+  "another reason": "The study ended because of circumstances such as funding shortfalls, sponsor business decisions, or logistical or regulatory obstacles."
+ },
+ "tsb_multilingual_offenseval_dravidian_malayalam": {
+  "Not_offensive": "The comment is free of abusive, profane or demeaning language.",
+  "Offensive_Untargetede": "The comment contains profanity or abusive language aimed at no particular person, collective or entity.",
+  "Offensive_Targeted_Insult_Individual": "The comment contains abusive language aimed at one specific, identifiable person.",
+  "Offensive_Targeted_Insult_Group": "The comment contains abusive language aimed at a collective of people, such as a community, caste, religion, gender or political party.",
+  "Offensive_Targeted_Insult_Other": "The comment contains abusive language aimed at a non-human entity such as an organization, event, film or issue.",
+  "not-malayalam": "The comment is in a language different from Kerala's principal Dravidian language."
+ },
+ "tsb_multilingual_universal_joy": {
+  "anger": "The writer expresses strong displeasure, irritation or rage at something perceived as wrong or unfair.",
+  "anticipation": "The writer expresses looking ahead to an upcoming event with eager expectation of what is coming.",
+  "fear": "The writer expresses dread, worry or alarm about a possible threat or danger.",
+  "joy": "The writer expresses happiness, delight or pleasure about something.",
+  "sadness": "The writer expresses sorrow, grief or dejection over a loss or disappointment."
+ }
+}

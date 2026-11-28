@@ -1,11 +1,14 @@
-# sha256 of each file as it ran for the v7.1-VL 4B checkpoint (original) and as vendored here.
+# sha256 of each file as it ran for the v7.1-VL checkpoint (original) and as vendored here.
 # Columns: original_sha256  vendored_sha256  path
-# Only these files differ from train/v7.0. The three code files were scrubbed as v7.0's were (comments, docstrings and
-# internal tree names in two log strings; no code path changed). SERVE_ENV adds RSIJEV_AUX_QKNORM=1: the run set it in the
-# job environment, and the training tree's own SERVE_ENV is v7.0's (original hash below).
+# Only these files differ from train/v7.0. The code files were scrubbed as v7.0's were (comments, docstrings and log
+# strings; no code path changed). rsijev/rsw.py and rsijev/rsw_defs.json are new. SERVE_ENV adds RSIJEV_AUX_QKNORM=1: the
+# run set it in the job environment, and the training tree's own SERVE_ENV is v7.0's (original hash below).
 # Every other file the run used (ddp_arm.py, smokefix/sitecustomize.py, the rest of rsijev/ and scripts/) is
-# byte-identical to the original column of train/v7.0/SOURCES.sha256.
-fa979ce002f79d0cb0f487161e69a787c58faa45d29c05280413af98d91f8738  2a1125651ac3554873213a86883865b83710d59288bb33bd900b5bb90d3d80f6  rsijev/arch.py
-c5a25f41d4d246baf8d43fcc394368543b77ee3c8c908ddd62f54ac186ca7c02  7928e7c7d8195cbf0fb6635eb7f3d9b6b40e26cc8a532861e8beb040eae5c5a4  rsijev/fit.py
+# byte-identical to the original column of
+# train/v7.0/SOURCES.sha256.
+c96073be50aff37fd53ea30b3e1cfda8efbb14724c1e4a42b3b275db3eafca3b  3d34bb467565043cc10b831404139b82564cee43c2e20127582efd94a965c2be  rsijev/arch.py
+0496bb5e8c6f384c07b7f00f52121e3a0c9112e767cc99c6fce5d9b09ebdcccd  88ff02fa7aac8e68ef15b1703596f4d335e9a8198b11b15b0d85f22b5c4e44c6  rsijev/fit.py
+b3122dfb40a275b35bb44358adc36656f826fab6eb4c6ee4d587595a5f9f72e7  6ebfa21c8ea267438f3dda0369e0cd39701af283616423bed7c6bf55ddf6c641  rsijev/rsw.py
+f00aec1e6875351e7ab897b8471f7dcbcca8062d9f63b5effd386db93246c13a  f00aec1e6875351e7ab897b8471f7dcbcca8062d9f63b5effd386db93246c13a  rsijev/rsw_defs.json
 0e11cb1767439776d0197c7e12be1587596806efb928a6702f1f12471920d071  f66432f4450b55468501aa606d73cf5f3a9d10d278d511e38dacece2fd5e59f0  scripts/run_arm_lib.py
 cc16d9872a0332e156e0cde750f95ef45dfbe30d03dd7d3aa635044d7d19723e  fc6b1ca465ddcd31b497efb596ba67dafa1c25c5c0e8d6142575ebb7a0e998f3  SERVE_ENV

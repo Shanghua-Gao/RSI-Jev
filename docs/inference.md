@@ -130,7 +130,7 @@ Any other value is a 422 that lists these four.
 Decision Index figures are reads of the kit's stratified 16,000-request sample (one H200, bf16,
 one request at a time), not full runs, overlapping rows removed; v5.0-VL reads 37.4 on the same
 sample. Latency is v7.0-VL's, on the same run. v7.1-VL has the same architecture and depths
-and was not measured again; its `auto` thresholds are 0.80 at 16 and 0.60 at 20.
+and was not measured on this sample; its `auto` thresholds are 0.675 at 16 and 0.50 at 20.
 
 ```bash
 rsi-jev serve v7.1-vl-4b --effort medium            # server default
@@ -154,8 +154,8 @@ value the cascade compares with the threshold), next to `usage.depth`, at every 
 image requests (layer 32, the main head's calibration). A single-exit release's responses keep
 their shape.
 
-**Threshold.** `"confidence_threshold"` (a number in (0, 1]) replaces the release's tau (0.80 on
-v7.1-VL, 0.95 on v7.0-VL and v6.1-VL, 0.59 on v6.0-VL) for one request: a question stops at the first aux exit where its calibrated top-1
+**Threshold.** `"confidence_threshold"` (a number in (0, 1]) replaces the release's tau (0.95 on
+v7.1-VL, v7.0-VL and v6.1-VL, 0.59 on v6.0-VL) for one request: a question stops at the first aux exit where its calibrated top-1
 probability is at least the threshold, the same threshold at every aux exit. It applies to
 effort `auto` and to the default adaptive path (multi-question requests); with `low`,
 `medium` or `high`, or outside the range, it is a 422. Lower thresholds stop earlier (any
@@ -168,7 +168,7 @@ With effort `auto` the threshold can also be set per aux exit, as an object:
 there; `1.0` at an exit means never stop at that exit; an exit the release does not have, or a
 value outside (0, 1], is a 422. The object form is refused without effort `auto`. Effort auto's
 default is the release's `meta.json` `adaptive.auto_thresholds` (`{"16": ..., "20": ...}`) when
-it has one, else the single tau; v7.1-VL ships `{"16": 0.8, "20": 0.6}` (v7.0-VL `{"16": 0.8, "20": 0.65}`, v6.1-VL `{"16": 0.85, "20": 0.5}`, v6.0-VL `{"16": 0.95, "20": 0.59}`).
+it has one, else the single tau; v7.1-VL ships `{"16": 0.675, "20": 0.5}` (3B `{"16": 0.675}`) (v7.0-VL `{"16": 0.8, "20": 0.65}`, v6.1-VL `{"16": 0.85, "20": 0.5}`, v6.0-VL `{"16": 0.95, "20": 0.59}`).
 The unset default (no effort) always uses the single tau and ignores `auto_thresholds`, so the
 numbers above hold.
 
@@ -282,30 +282,31 @@ text request, and `--fixed-exit` never stops early. The effort levels above over
 request. Responses report the layer each question used in `usage.depth`. A question answered at
 an early exit gets exactly what the model would return if it were read only at that exit.
 
-### v7.1-VL 4B: aux QK-norm
+### v7.1-VL 4B and 3B: aux QK-norm
 
-v7.1-VL has v7.0-VL's files, exits, input format and parameter count (4.69B, self-contained),
-trained on a larger corpus. Its two early-exit heads normalise the queries and keys of their option
+v7.1-VL has v7.0-VL's files, exits, input format and parameter counts (4B 4.69B, 3B 3.30B,
+self-contained), trained on a larger corpus. Its two early-exit heads normalise the queries and keys of their option
 cross-attention and scale the scores by a learned temperature per head, `tau = 30 * sigmoid(qk_t)`;
 `aux_scorers.safetensors` carries `qk_t`. The package turns this on with a third `serve_env` switch,
 `"RSIJEV_AUX_QKNORM": "1"`, next to the option echo and the prefix-bidirectional attention. The
 loader refuses a head file whose `qk_t` does not match the switch, so a package without `qk_t` is
-served exactly as before. The MLX backend does not run it yet. Serving limits and speed are
-v7.0-VL's.
+served exactly as before. The MLX backend does not run it yet. Serving limits are v7.0-VL's; over
+a full Decision Index 0.2.1 run on one RTX PRO 6000 the median latency is 29.2 ms (4B) and 19.8 ms
+(3B).
 
-The smaller v7.1-VL sizes are cuts of the same model at an exit (`v7.1-vl-3b`: layer 20), as
-v7.0-VL 3B was. A cut's main head is a former early-exit head and carries `qk_t`; the loader builds
-it the same way. TODO(sizes): per-size latency and calibration.
+v7.1-VL 3B is the 4B cut at layer 20 (`v7.1-vl-3b`), as v7.0-VL 3B was. Its main head is the former
+layer-20 head and carries `qk_t`; the loader builds it the same way.
 
 ```json
 {"cal_mode": "temp",
- "exits": {"16": {"cal_mode": "temp", "logT": 0.2},
-           "20": {"cal_mode": "temp", "logT": 0.19}},
- "main_logT": 0.57}
+ "exits": {"16": {"cal_mode": "temp", "logT": 0.54},
+           "20": {"cal_mode": "temp", "logT": 0.57}},
+ "main_logT": 0.75}
 ```
 
-`meta.json` `adaptive`: `exits` `[16, 20, 32]`, `tau` 0.8, `auto_thresholds`
-`{"16": 0.8, "20": 0.6}`.
+`meta.json` `adaptive`: `exits` `[16, 20, 32]`, `tau` 0.95 (the selection rule's fallback),
+`auto_thresholds` `{"16": 0.675, "20": 0.5}`. The 3B: `exits` `[16, 20]`, layer 16 log T 0.54, main
+(layer 20) log T 0.57, `tau` 0.95, `auto_thresholds` `{"16": 0.675}`.
 
 ### v7.0-VL 4B: a new input format
 
