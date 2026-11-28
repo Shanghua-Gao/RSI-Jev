@@ -28,7 +28,7 @@ experiment that failed on the way, is published with its numbers. The loop is th
 [AutoScientists](https://github.com/mims-harvard/AutoScientists).
 
 - **10 releases in TODO(days) days**, from v1.0 to v7.1-VL, each trained, evaluated and documented by the loop.
-- **TODO(801 + arms) experiments**, every one written up, failures included: [EXPLORE.md](EXPLORE.md).
+- **911 experiments**, every one written up, failures included: [EXPLORE.md](EXPLORE.md).
 - **v6.1-VL 27B has the highest score on the Decision Index 0.3 public set: 65.64**, with `--effort auto`. The official score is pending.
 - **v7.1-VL 4B scores 62.22 on the public Decision Index 0.3**, up from 60.61 for v7.0-VL 4B.
 - **v7.1-VL 3B**, the 4B cut at layer 20, scores 61.70 at two thirds of its latency.

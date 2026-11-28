@@ -692,9 +692,10 @@ round 12. The release package of `r12-pv` reads 60.63 on DI 0.3.
 ## From v7.0-VL to v7.1-VL (2026-11-05/11-28)
 
 The data loop kept running on v7.0-VL's method, one end-to-end 4B run per round; the method line
-fixed one training failure and added two training signals. **TODO(total) arms** on the line to this
-release: TODO(data count) on the data loop and 56 on the method line (14 kept, 42 discarded), one
-per distinct experiment id with a run record, a rerun once. Reads: "pick set" is our 4B selection
+fixed one training failure and added two training signals. **110 arms** on the line to this
+release: 54 on the data loop (5 rounds, 45 source screens, 3 controls, 1 ablation) and 56 on the
+method line (14 kept, 42 discarded), one per distinct experiment id with a run record, a rerun
+once; a round cancelled before its first step is not counted. Reads: "pick set" is our 4B selection
 set (133 task families), named with its answer-key edition (gold0 as published, gold3 with wrong
 gold answers relabelled or dropped; the method arms ran before the corrected editions existed and
 read the published key); "new-domain set" is 30 test-only benchmarks, chance-corrected skill;
@@ -725,10 +726,13 @@ run.
 - **Check the dose at production scale.** The definition stream, tuned on a 50k-row testbed, would
   have taken about 40 times its tested dose on the round corpus; a per-step cap (3.7346 rows per
   step) restores the tested dose.
-- **The pick set and the public index can disagree.** Round 16 read +1.08 on the pick set (gold3)
-  against v7.0-VL and was level on the new-domain set, but its full DI run read 58.34, below
-  v7.0-VL's 59.61; it was not shipped. Round 17, with the warm-up and the definition stream, read
-  61.01.
+- **Generated new-domain data did not transfer.** 23 screens of generated new-domain sources moved
+  their own families but not the 463 families they did not target; pooling every helpful one at once
+  (c16a) was within noise on every read, and that line stopped.
+- **The pick set and the public index can disagree.** Round 16 read +1.05 on the pick set (gold3,
+  `high`) against v7.0-VL and was level on the new-domain set, but its full DI run read 58.34, below
+  v7.0-VL's 59.61: its mix had cut sources mapped to Decision Index benchmarks. It was not released.
+  Round 17 kept every such source at least at its round-14 rows and read 61.01.
 
 Method arms behind the shipped stack (2B unless noted; deltas against a same-recipe control, pick
 set on the published key, in points):
@@ -749,14 +753,66 @@ per-step dose cap and the repeat file are training-infrastructure changes with p
 no quality read; they are not counted as method gains. The guard has no measured fix of its own:
 it stopped round 15, and QK-norm is the fix.
 
-Data rounds:
+Data rounds (pick set against v7.0-VL; DI is the full Decision Index 0.2.1 run):
 
-| arm | line | outcome | pick set | new-domain set vs v7.0-VL | DI 0.2.1 | what it was |
-|---|---|---|---|---|---|---|
-| `r14-pv` | data | not kept | – | −0.0164 [−0.0275, −0.0053] | – | round 14 on v7.0-VL's recipe |
-| `r15` | data | not shipped | gold3 64.63 (v7.0-VL 63.36) | −0.0097 [−0.0209, +0.0017] | 60.33 | round 15, 1,120 sources; resumed with aux QK-norm after the overflow |
-| `r16` | data | not shipped | gold3 package vs package +1.08 [+0.15, +2.06] (`auto`) | −0.0004 [−0.0118, +0.0113] (`auto`) | 58.34 | round 16, 1,592 sources, 49% image rows, aux QK-norm from step 0 |
-| `r17f` | data | **shipped = v7.1-VL** | gold3 package vs package +1.05 [+0.15, +1.96] | −0.0144 [−0.0260, −0.0028] | 61.01 | round 17 re-mixed: 1,650 sources, image rows repeated, trained from the method line's tree with the warm-up and the definition stream (run started 2026-11-26), 64,368 steps |
+| arm | outcome | read | what it was |
+|---|---|---|---|
+| `mb-r13-pv` | not used | – | round 13: 23 new and 10 replaced sources; the step checkpoint was lost at 75% of training (28,263 of 37,687 steps) |
+| `mb-r14-pv` | not shipped (replaced by r15) | gold0 55.71 vs v7.0-VL 54.95 (unpaired; family bootstrap +0.55 [−0.06, +1.17]); new-domain −0.0164 [−0.0275, −0.0053]; DI 61.15 | round 14: 95 new sources, 3.2M rows, 47,531 steps |
+| `mb-r15` | passed the round gate, not released | gold0 paired +0.85 [+0.24, +1.47]; new-domain (package) −0.0094 `auto`, −0.0100 `high`; image families 59.77 vs 62.55; DI 60.33 | round 15: 161 new sources, image share 44%, aux QK-norm after the overflow |
+| `mb-r16` | not released: pick set +1.05 but Decision Index 58.34 vs 59.61; the mix cut DI-mapped sources; fixed in r17f | gold3 paired +1.05 [+0.13, +1.99] (`high`); new-domain −0.0004 [−0.0118, +0.0113] (`auto`); DI 58.34 | round 16: image share 49%, generated rows capped at 19%, aux QK-norm from step 0 |
+| `mb-r17f` | **shipped = v7.1-VL** | gold3 paired +1.05 [+0.15, +1.96] (`high`); new-domain −0.0144 [−0.0260, −0.0028] (`high`); DI 61.01 | round 17 re-mixed: every DI- or pick-mapped source keeps at least its round-14 rows; 1,650 sources, image rows repeated, warm-up and definition stream, 64,368 steps; run started 2026-11-26 |
 
-TODO(data arms): complete the data table (round 13, round 17 before the re-mix, any screens) and
-the data count from the run records.
+Source screens on top of v7.0-VL's checkpoint (750 steps against the shared control; screen tables on the gold0 key, 509 families; "rest" is the macro over the families the screen does not target, against the noise floor; generated new-domain batches are judged on transfer, the macro over the 463 non-time families):
+
+| arm | outcome | read | what it was |
+|---|---|---|---|
+| `scr2-r12-ctl` | control | 750 extra steps on replay rows only: macro +0.0017 over 509 families against v7.0-VL | the shared screen control |
+| `scr2-r12-n18` | control | against the control: macro −0.0013 (SE 0.0006), 3.4% of answers flip | the control's seed-18 twin, the noise floor for every screen |
+| `c16a-ctl` | control | pick set +0.0005 against v7.0-VL | replay-only control for c16a |
+| `c16a` | not kept; stopped the generated new-domain line | new-domain proxy +0.48 (MDE 1.77), DI proxy −0.07 (MDE 1.21), pick set +0.0017 (MDE 0.0054): all within noise | every pooled generated new-domain source at once (47 from batch A) plus replay, against its control |
+| `scr2-r12-b2c` | pooled (no effect) | target flat; suite −0.0007 (floor 0.0017) | software bug severity / issue level |
+| `scr2-r12-b5s2` | not pooled | targets +0.148; rest of the suite −0.0032 (floor 0.0018) | Dutch news satire, Slovenian offensive language, tau-bench retail/airline |
+| `scr2-r12-b5s3` | pooled | central-bank stance +0.256; rest −0.0010 | central-bank stance, Amharic hate speech |
+| `scr2-r12-b5s4` | not pooled | Oromo hate +0.100 (floor 0.102); rest −0.0025 | Oromo hate speech |
+| `scr2-r12-b5s5` | pooled | MT quality +0.100 / +0.156; rest −0.0003 | machine-translation quality (biomedical) |
+| `scr2-r12-b5s6` | pooled | satire +0.200, Slovenian +0.144 / +0.092; rest −0.0011 | b5s2 without tau-bench |
+| `scr2-r12-b5s7` | not pooled | Azerbaijani +0.128 but Mozambican Portuguese −0.216 | multilingual smishing |
+| `scr2-r12-b2k` | not pooled | rest of the suite −0.0018 (floor 0.0018) | Korean medical exam, mental-health post status |
+| `scr2-r12-b1c2` | not pooled | label shift: yes-rate 0.097 → 0.201 | causal-graph questions v1 |
+| `scr2-r12-b1s1` | not pooled | two targets up (+0.112, +0.248); rest −0.0023 → split | three time-reasoning sources together |
+| `scr2-r12-b1tr` | failed, replaced by b1ts | not read | tool-return questions v2 |
+| `scr2-r12-b4q` | pooled (no effect) | targets flat; rest −0.0006 | QuALITY short, Armenian news topic |
+| `scr2-r12-b1x` | not pooled | target −0.168 | time zone / DST alone |
+| `scr2-r12-b1c2b` | not pooled | target +0.061 but all-No collapse; rest −0.0020 | causal-graph questions v2 |
+| `scr2-r12-b3cv` | pooled | target +0.101 (seed 17) | chat-view questions v2 |
+| `scr2-r12-b3cv-s18` | pooled | target +0.068 (seed 18); rest −0.0008 | seed replicate of b3cv |
+| `scr2-r12-b5k` | not pooled | target flat; rest −0.0019 | known-unanswerable (abstain) |
+| `scr2-r12-b1r` | not read (decided through b1v) | target +0.208; rest −0.0017 | relative dates alone |
+| `scr2-r12-b1ts` | pooled (no effect) | rest −0.0000; DI flat | tool-return questions v2s |
+| `scr2-r12-b1u` | not pooled | target +0.120; rest −0.0021 | holiday substitute days alone |
+| `scr2-r12-b5m` | pooled (no effect) | target +0.008; rest −0.0011 | patent prior art, MMLU auxiliary |
+| `scr2-r12-b1v` | pooled | relative dates +0.236; rest −0.0016 | relative dates and time zone / DST |
+| `scr2-r12-g13a` | pooled | all families +0.0021, non-time −0.0012 (within floor) | batch A generated new-domain sources (22) |
+| `scr2-r12-g13b` | pooled | all families −0.0028 (time swing), non-time +0.0001 | batch A generated new-domain sources |
+| `scr2-r12-g13c` | pooled | all families +0.0009, non-time −0.0006 | batch A generated new-domain sources |
+| `scr2-r12-g13d` | not read | – | batch B generated sources (14) |
+| `scr2-r12-g13e` | not pooled | non-time +0.0008 (z 1.23): no transfer | batch B generated sources (14) |
+| `scr2-r12-g13f` | not pooled | non-time −0.0001: no transfer | batch B, incl. calendar conversion (20) |
+| `scr2-r12-g13g` | not pooled | non-time −0.0007: no transfer | batch B, Italian/Japanese tax, Korean insurance (19) |
+| `scr2-r12-g13h` | not pooled | non-time +0.0000: no transfer | batch B, blood type, ACA, air quality (22) |
+| `scr2-r12-g13i` | not pooled | non-time −0.0004: no transfer | batch B, civics, feeds, dead reckoning (22) |
+| `scr2-r12-g13j` | not pooled | non-time +0.0007: no transfer | batch B generated sources (21) |
+| `scr2-r12-g13k` | not pooled | non-time −0.0010: no transfer | batch B generated sources (21) |
+| `scr2-r12-g13l` | not read | – | batch B generated sources (15) |
+| `scr2-r12-g13m` | not pooled | non-time −0.0012: no transfer | batch C, incl. hiking time |
+| `scr2-r12-g13n` | not pooled | non-time +0.0006: no transfer | batch C generated sources |
+| `scr2-r12-g13o` | not pooled | non-time −0.0005: no transfer | batch C generated sources |
+| `scr2-r12-g13p` | not pooled | non-time −0.0003: no transfer | batch D, US tax / benefit / legal calculations (8) |
+| `scr2-r12-g13q` | not pooled | non-time +0.0003: no transfer | batch D, mechanical design calculations (8) |
+| `scr2-r12-g13r` | not pooled | non-time −0.0014: no transfer | batch D, optics, scuba gas, stair design (3) |
+| `scr2-r12-g13s` | not pooled | non-time −0.0010: no transfer | batch D, earthwork / boiler, helpfulness rating (3) |
+| `scr2-r12-g13t` | not pooled | non-time −0.0006: no transfer | batch D, US tax, FAA fuel (7) |
+| `scr2-r12-g13u` | not pooled | non-time −0.0017: no transfer | batch D, psychology, structural / electrical calculations (8) |
+| `scr2-r12-g13v` | not pooled | non-time −0.0006: no transfer | batch D, rewritten QA (5) |
+| `scr2-r12-g13w` | not pooled | non-time −0.0010: no transfer | batch D, answer grading, rating, SciQ chemistry (3) |
