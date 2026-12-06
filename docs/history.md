@@ -5,12 +5,12 @@
 </p>
 
 **v7.1-VL**, the current release, ships at 4B and 3B. It is v7.0-VL's method trained on the data
-loop's seventeenth round, 1,650 sources instead of 977, one end-to-end run from the instruction-tuned
+loop's thirty-third round, 1,747 sources instead of 977, one end-to-end run from the instruction-tuned
 Qwen3.5-4B, with two added training signals: a short masked-token warm-up before the fit, and
 questions whose option definitions are swapped among the option names, so the answer follows what
 each option says. The early-exit heads now normalise their attention queries and keys, which keeps
 their training stable. The 3B is the 4B cut at layer 20. On the public Decision Index 0.3 the 4B
-scores 62.22 (v7.0-VL 4B 60.61) and the 3B 61.70 (60.01). Both are lower than v7.0-VL on our
+scores 63.04 (v7.0-VL 4B 60.61) and the 3B 62.36 (60.01). Both are level with v7.0-VL on our
 new-domain set and slightly lower on images. [`versions/v7.1-vl.md`](../versions/v7.1-vl.md) is its record.
 
 <details>
@@ -153,10 +153,10 @@ ruling something out. (Arms are now counted one per run record, a rerun counting
 | data rounds 7 to 12: each round's weakest families get training data built from public train splits | Decision Index 0.3 53.06 → 60.62 | targeted data moves its targets and dilutes the rest; rounds are judged per benchmark |
 | **v7.0-VL** | Decision Index 0.3 **60.61** on the released files, held-out **0.811** | **4B: option echo and prefix-bidirectional attention, instruction-tuned start, one end-to-end run** |
 | **v7.0-VL 3B** | Decision Index 0.3 **60.01**, held-out **0.797**, median latency 19.6 ms against 29.4 ms | **3B: v7.0-VL 4B cut at layer 20, no retraining** |
-| data rounds 13 to 17: new-domain breadth, 977 → 1,650 sources | – | the corpus grows by breadth; round 15's early-exit heads overflowed in training |
+| data rounds 13 to 33: new-domain breadth, 977 → 1,747 sources | – | the corpus grows by breadth; round 15's early-exit heads overflowed in training |
 | normalise the early-exit heads' queries and keys, bounded temperature | the overflow cannot recur | a training-stability fix, the main head unchanged |
 | a masked-token warm-up before the fit; option definitions swapped among option names, the answer following the definition | – | from the method line, joined the recipe in round 17 |
-| **v7.1-VL** | Decision Index 0.3 **62.22** (4B) and **61.70** (3B); pick set (gold3, `high`) +1.05 against v7.0-VL 4B; new-domain set −0.0144 | **4B and 3B: v7.0-VL's method on round 17, aux QK-norm** |
+| **v7.1-VL** | Decision Index 0.3 **63.04** (4B) and **62.36** (3B); pick set (gold3, `high`) +2.60 against v7.0-VL 4B; new-domain set level (−0.0018) | **4B and 3B: v7.0-VL's method on round 33, aux QK-norm** |
 
 The animation covers the cycle through v1.0 · [`EXPLORE.md`](../EXPLORE.md) has every arm through v3.0
 and every arm on the v4.0-VL, v5.0-VL, v6.0-VL, v6.1-VL, v7.0-VL and v7.1-VL lines, with why each failed · [`versions/v1.0.md`](../versions/v1.0.md#10-how-it-got-here) has the trail before

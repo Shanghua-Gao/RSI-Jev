@@ -1264,6 +1264,18 @@ def _ddp_allreduce_grads(params: list, world: int) -> None:
     flush(bucket)
 
 
+def _rankbal_perm(lens, W: int, per: int) -> list:
+    """JI_RANKBAL: LPT deal of a step's rows to W ranks of `per` rows each on token length. Returns the step-order
+    permutation whose contiguous `per`-slices are the ranks; rows keep their step order inside a rank."""
+    assert len(lens) == W * per, (len(lens), W, per)
+    load, bins = [0] * W, [[] for _ in range(W)]
+    for i in sorted(range(len(lens)), key=lambda i: (-lens[i], i)):
+        r = min((r for r in range(W) if len(bins[r]) < per), key=lambda r: (load[r], r))
+        bins[r].append(i)
+        load[r] += lens[i]
+    return [i for b in bins for i in sorted(b)]
+
+
 def _ddp_gather_rows(x: torch.Tensor, fill: float) -> torch.Tensor:
     """All-gather a (rows, k) tensor over ranks WITH autograd (pads k to the max with `fill`). The backward sums
     every rank's gradient into the local slice; since every rank computes the same loss on the gathered tensor,
@@ -1674,6 +1686,12 @@ def fit(model, tokenizer, cases: Sequence[Case], enc: EncodeConfig, cfg: FitConf
     _rsw = _rsw_setup(_text_pairs(_stack_pairs, vis), seed, cfg.steps, cfg.batch_size)
     if _rsw["on"]:                                    # DDP share + vision collate
         _rsw.update(W=W_dp, R=R_dp, vis=vis)
+    _rb_on = _os.environ.get("JI_RANKBAL", "") == "1"                      # JI_RANKBAL (default off)
+    _rb_log = _rb_on or _os.environ.get("JI_RANKBAL_LOG", "") == "1"
+    if _rb_on and (cfg.ism_weight or cfg.rtb_weight):
+        raise ValueError("JI_RANKBAL: ism_weight / rtb_weight index step-global rows; refused")
+    if _rb_log and R_dp == 0:
+        print(f"    rankbal: on {int(_rb_on)} W {W_dp} (LPT on len(input_ids) before the rank slice)", flush=True)
     for step in range(start_step, cfg.steps):
         if stream is not None:
             idx = stream[cursor:cursor + cfg.batch_size]
@@ -1719,6 +1737,19 @@ def fit(model, tokenizer, cases: Sequence[Case], enc: EncodeConfig, cfg: FitConf
                 mb, dp_gather = per, True
             elif n_acc_step % W_dp:
                 raise ValueError(f"ddp: a {n_acc_step}-way split step needs n_acc % world == 0 (world {W_dp})")
+            if _rb_log:
+                _rl = [len(e["input_ids"]) for e in enc_all]
+                _c0 = max(sum(_rl[r_ * per:(r_ + 1) * per]) for r_ in range(W_dp))
+                _dealt = 0
+                if _rb_on:              # deal only when it strictly lowers the critical rank (LPT can lose to an already-good slice)
+                    _rp = _rankbal_perm(_rl, W_dp, per)
+                    if max(sum(_rl[i] for i in _rp[r_ * per:(r_ + 1) * per]) for r_ in range(W_dp)) < _c0:
+                        chunk, enc_all = [chunk[i] for i in _rp], [enc_all[i] for i in _rp]
+                        _rl, _dealt = [_rl[i] for i in _rp], 1
+                _c1 = max(sum(_rl[r_ * per:(r_ + 1) * per]) for r_ in range(W_dp))
+                if R_dp == 0:
+                    print(f"RANKBAL step {step + 1} on {int(_rb_on)} crit0 {_c0} crit1 {_c1} "
+                          f"mean {sum(_rl) / W_dp:.1f} rows {per} dealt {_dealt}", flush=True)
             chunk = chunk[R_dp * per:(R_dp + 1) * per]
             enc_all = enc_all[R_dp * per:(R_dp + 1) * per]
         loss_parts, logit_parts = [], []
