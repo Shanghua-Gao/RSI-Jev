@@ -689,13 +689,13 @@ The pick set does not separate round 12 from `r10-v2i` (−0.60, interval includ
 index (60.62 vs 59.61) and our 30-family new-domain set (+0.012 [0.001, 0.023] at full depth) favour
 round 12. The release package of `r12-pv` reads 60.63 on DI 0.3.
 
-## From v7.0-VL to v7.1-VL (2026-11-05/11-28)
+## From v7.0-VL to v7.1-VL (2026-11-05/12-06)
 
 The data loop kept running on v7.0-VL's method, one end-to-end 4B run per round; the method line
-fixed one training failure and added two training signals. **110 arms** on the line to this
-release: 54 on the data loop (5 rounds, 45 source screens, 3 controls, 1 ablation) and 56 on the
+fixed one training failure and added two training signals. **111 arms** on the line to this
+release: 55 on the data loop (6 rounds, 45 source screens, 3 controls, 1 ablation) and 56 on the
 method line (14 kept, 42 discarded), one per distinct experiment id with a run record, a rerun
-once; a round cancelled before its first step is not counted. Reads: "pick set" is our 4B selection
+once; a round cancelled or never submitted is not counted. Reads: "pick set" is our 4B selection
 set (133 task families), named with its answer-key edition (gold0 as published, gold3 with wrong
 gold answers relabelled or dropped; the method arms ran before the corrected editions existed and
 read the published key); "new-domain set" is 30 test-only benchmarks, chance-corrected skill;
@@ -706,7 +706,13 @@ run.
 
 - **Breadth went into the corpus, and the new-domain set did not move with it.** Rounds 13 to 17
   grew the corpus from 977 to 1,650 sources with new-domain breadth as the priority. The pick set
-  rose; the new-domain set stayed level with v7.0-VL or below it in rounds 14 to 17.
+  rose; the new-domain set stayed level with v7.0-VL or below it in rounds 14 to 17, and is level
+  in round 33 (1,747 sources).
+- **Small rounds were not trained.** Rounds 18 to 32 each added a few sources (round 18: 14
+  sources, 0.8% more rows) for about 280 GPU-hours a run, and each was overtaken by the next. They
+  were assembled and never trained; the next run trained once on round 33's corpus, which holds
+  them all, with the round-17 mix floors. It reads +2.60 on the pick set (gold3, `high`) against
+  v7.0-VL, where round 17 read +1.05.
 - **The method gain is in following the written definition, not on the pick set.** Training on
   questions whose option definitions are swapped among the option names, the answer following the
   definition, raised the definition probe at 4B by +6.3 points (z 2.36, two seeds pooled) with the
@@ -761,7 +767,8 @@ Data rounds (pick set against v7.0-VL; DI is the full Decision Index 0.2.1 run):
 | `mb-r14-pv` | not shipped (replaced by r15) | gold0 55.71 vs v7.0-VL 54.95 (unpaired; family bootstrap +0.55 [−0.06, +1.17]); new-domain −0.0164 [−0.0275, −0.0053]; DI 61.15 | round 14: 95 new sources, 3.2M rows, 47,531 steps |
 | `mb-r15` | passed the round gate, not released | gold0 paired +0.85 [+0.24, +1.47]; new-domain (package) −0.0094 `auto`, −0.0100 `high`; image families 59.77 vs 62.55; DI 60.33 | round 15: 161 new sources, image share 44%, aux QK-norm after the overflow |
 | `mb-r16` | not released: pick set +1.05 but Decision Index 58.34 vs 59.61; the mix cut DI-mapped sources; fixed in r17f | gold3 paired +1.05 [+0.13, +1.99] (`high`); new-domain −0.0004 [−0.0118, +0.0113] (`auto`); DI 58.34 | round 16: image share 49%, generated rows capped at 19%, aux QK-norm from step 0 |
-| `mb-r17f` | **shipped = v7.1-VL** | gold3 paired +1.05 [+0.15, +1.96] (`high`); new-domain −0.0144 [−0.0260, −0.0028] (`high`); DI 61.01 | round 17 re-mixed: every DI- or pick-mapped source keeps at least its round-14 rows; 1,650 sources, image rows repeated, warm-up and definition stream, 64,368 steps; run started 2026-11-26 |
+| `mb-r17f` | not released (replaced by r33f) | gold3 paired +1.05 [+0.15, +1.96] (`high`); new-domain −0.0144 [−0.0260, −0.0028] (`high`); DI 61.01 | round 17 re-mixed: every DI- or pick-mapped source keeps at least its round-14 rows; 1,650 sources, image rows repeated, warm-up and definition stream, 64,368 steps; run started 2026-11-26 |
+| `mb-r33f` | **shipped = v7.1-VL** | gold3 paired +2.60 [+1.66, +3.53] (`high`); new-domain −0.0018 [−0.0134, +0.0097] (`high`); DI 61.93 | round 33 with round 17's mix floors: 1,747 sources (97 added since round 17, each checked against the evaluation sets), 386 image roots, 89,433 steps; rows dealt to the GPUs by length; run started 2026-12-02 |
 
 Source screens on top of v7.0-VL's checkpoint (750 steps against the shared control; screen tables on the gold0 key, 509 families; "rest" is the macro over the families the screen does not target, against the noise floor; generated new-domain batches are judged on transfer, the macro over the 463 non-time families):
 
