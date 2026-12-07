@@ -46,7 +46,7 @@ directories replaced by placeholders.
 
 | spec | what | compute |
 |---|---|---|
-| `train.json` | the 4-GPU DDP fit, with the warm-up stage at its start | 4x H200, about 60 h in two jobs: the first stopped at its 48-hour limit at step 73,588, the second resumed from that step checkpoint |
+| `train.json` | the 4-GPU DDP fit, with the warm-up stage at its start | 4x H200, about 60 h |
 
 ## Code (`train/v7.1/`)
 
