@@ -27,7 +27,7 @@ experiments, and retire their own champions when the evidence says to. Every rel
 experiment that failed on the way, is published with its numbers. The loop is the next version of
 [AutoScientists](https://github.com/mims-harvard/AutoScientists).
 
-- **10 releases in TODO(days) days**, from v1.0 to v7.1-VL, each trained, evaluated and documented by the loop.
+- **10 releases in 75 days**, from v1.0 to v7.1-VL, each trained, evaluated and documented by the loop.
 - **912 experiments**, every one written up, failures included: [EXPLORE.md](EXPLORE.md).
 - **v6.1-VL 27B has the highest score on the Decision Index 0.3 public set: 65.64**, with `--effort auto`. The official score is pending.
 - **v7.1-VL 4B scores 63.04 on the public Decision Index 0.3**, up from 60.61 for v7.0-VL 4B.
@@ -136,7 +136,7 @@ a larger corpus with two added training signals and normalised queries and keys 
 heads, at 4B and cut at layer 20 (3B); it was read on our own evaluation, not on the held-out set. v6.1-VL 27B is fine-tuned from Qwen3.8-27B and answers at layer 48, 56 or 64. Every
 number, caveat and per-benchmark score is in the [release records](versions/).
 
-- **TODO(date) · v7.1-VL 4B and 3B** train v7.0-VL's method on the data loop's thirty-third round, 1,747 sources. Decision Index 0.3 60.61 → 63.04 (4B) and 60.01 → 62.36 (3B); level with v7.0-VL on our new-domain set, slightly lower on images.
+- **2026-12-09 · v7.1-VL 4B and 3B** train v7.0-VL's method on the data loop's thirty-third round, 1,747 sources. Decision Index 0.3 60.61 → 63.04 (4B) and 60.01 → 62.36 (3B); level with v7.0-VL on our new-domain set, slightly lower on images.
 - **2026-11-06 · v7.0-VL 3B** is v7.0-VL 4B cut at layer 20, no retraining: the 4B's answers at `medium`, 3.30B parameters. Decision Index 0.3 60.01.
 - **2026-11-05 · v7.0-VL 4B** reads the options in a new way (option echo, prefix-bidirectional attention) and is trained once on 2.76M examples. Decision Index 0.3 50.98 → 60.63.
 - **2026-10-08 · v6.1-VL 27B** brings the same method to Qwen3.8-27B. Decision Index 0.3 public set 65.64 with `auto`.

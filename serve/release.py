@@ -27,7 +27,6 @@ from rsijev.encode import EncodeConfig
 # moment there are two of them.
 REPOS = {"v7.1-vl-4b": "shgao/rsi-jev-v7.1-vl-4b",
          "v7.1-vl-3b": "shgao/rsi-jev-v7.1-vl-3b",
-         # TODO(sizes): smaller v7.1-VL cuts (exit 16, exit 12) once the owner names them
          "v7.0-vl-4b": "shgao/rsi-jev-v7.0-vl-4b",
          "v7.0-vl-3b": "shgao/rsi-jev-v7.0-vl-3b",
          # MLX builds of v7.0-VL 3B (Apple silicon): serve with --backend mlx
