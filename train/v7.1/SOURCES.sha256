@@ -1,0 +1,14 @@
+# sha256 of each file as it ran for the v7.1-VL checkpoint (original) and as vendored here.
+# Columns: original_sha256  vendored_sha256  path
+# Only these files differ from train/v7.0. The code files were scrubbed as v7.0's were (comments, docstrings and log
+# strings; no code path changed). rsijev/rsw.py and rsijev/rsw_defs.json are new. SERVE_ENV adds RSIJEV_AUX_QKNORM=1: the
+# run set it in the job environment, and the training tree's own SERVE_ENV is v7.0's (original hash below).
+# Every other file the run used (ddp_arm.py, smokefix/sitecustomize.py, the rest of rsijev/ and scripts/) is
+# byte-identical to the original column of
+# train/v7.0/SOURCES.sha256.
+c96073be50aff37fd53ea30b3e1cfda8efbb14724c1e4a42b3b275db3eafca3b  3d34bb467565043cc10b831404139b82564cee43c2e20127582efd94a965c2be  rsijev/arch.py
+c13a8f42f100d099f455c30fef1abec1e23e47c26b5ed99ef01356dc0c9c0460  0ca3a5d0c5eb0e790ed1c74fbfbb44747026cf9b5c106d90f54cb08a53725d10  rsijev/fit.py
+b3122dfb40a275b35bb44358adc36656f826fab6eb4c6ee4d587595a5f9f72e7  6ebfa21c8ea267438f3dda0369e0cd39701af283616423bed7c6bf55ddf6c641  rsijev/rsw.py
+f00aec1e6875351e7ab897b8471f7dcbcca8062d9f63b5effd386db93246c13a  f00aec1e6875351e7ab897b8471f7dcbcca8062d9f63b5effd386db93246c13a  rsijev/rsw_defs.json
+0e11cb1767439776d0197c7e12be1587596806efb928a6702f1f12471920d071  f66432f4450b55468501aa606d73cf5f3a9d10d278d511e38dacece2fd5e59f0  scripts/run_arm_lib.py
+cc16d9872a0332e156e0cde750f95ef45dfbe30d03dd7d3aa635044d7d19723e  fc6b1ca465ddcd31b497efb596ba67dafa1c25c5c0e8d6142575ebb7a0e998f3  SERVE_ENV

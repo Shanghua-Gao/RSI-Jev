@@ -390,8 +390,10 @@ def load_for_serving(ref, *, revision=None, max_length=None, truncate=None, fixe
     from serve.wire import MAX_INPUT_TOKENS
     path = resolve_ckpt(ref, revision=revision)
     if not is_mlx_checkpoint(path):
-        raise SystemExit(f"{path} is not an MLX checkpoint (no mlx.json): convert the release "
-                         f"first with scripts/convert_mlx.py PKG OUT --bits 8 --group 64")
+        from serve.release import MLX_LATEST
+        raise SystemExit(f"{path} is not an MLX checkpoint (no mlx.json). The newest MLX build is "
+                         f"{MLX_LATEST}; a release without one converts with scripts/convert_mlx.py PKG OUT "
+                         f"--bits 8 --group 64 (not v7.1-VL: its QK-norm heads do not run on MLX yet)")
     meta = json.loads((path / "meta.json").read_text())
     served_env = apply_serve_env(meta)     # before any EncodeConfig: it reads RSIJEV_OPTION_ECHO
     spec = meta["spec"]

@@ -4,25 +4,35 @@
   <img src="../assets/loop-social.gif" width="900" alt="The champion line climbs from v1.0 (0.622) to v2.0 (0.709), v2.1 (0.736) and v3.0 (0.756) on the 15-benchmark suite, one evaluator for every release; grey dots are the experiments tried in between that did not clear it. Below: propose, experiment, learn; at the gate most become published negatives and one becomes a release, which becomes the bar to clear">
 </p>
 
-**v7.0-VL**, the current release, ships at 4B and 3B. **It reads the options in a new way**: the option
+**v7.1-VL**, the current release, ships at 4B and 3B. It is v7.0-VL's method trained on the data
+loop's thirty-third round, 1,747 sources instead of 977, one end-to-end run from the instruction-tuned
+Qwen3.5-4B, with two added training signals: a short masked-token warm-up before the fit, and
+questions whose option definitions are swapped among the option names, so the answer follows what
+each option says. The early-exit heads now normalise their attention queries and keys, which keeps
+their training stable. The 3B is the 4B cut at layer 20. On the public Decision Index 0.3 the 4B
+scores 63.04 (v7.0-VL 4B 60.61) and the 3B 62.36 (60.01). Both are level with v7.0-VL on our
+new-domain set and slightly lower on images. [`versions/v7.1-vl.md`](../versions/v7.1-vl.md) is its record.
+
+<details>
+<summary>the nine releases behind it</summary>
+
+**v7.0-VL shipped at 4B and 3B. It read the options in a new way**: the option
 list is repeated once and the readout reads the second copy, and the prompt and the options attend
-to each other in both directions. It starts from the instruction-tuned Qwen3.5-4B and was trained
+to each other in both directions. It started from the instruction-tuned Qwen3.5-4B and was trained
 once, end to end, on 2.76M examples that the data loop built round by round from the families the
-previous model was weakest on; long reasoning traces from the base model are a training signal
-only, never generated. At layer 32 it leads v6.1-VL 4B on the suite (0.798 vs 0.793), the
+previous model was weakest on; long reasoning traces from the base model were a training signal
+only, never generated. At layer 32 it led v6.1-VL 4B on the suite (0.798 vs 0.793), the
 held-out set (0.811 vs 0.728) and MMLU-Pro (0.502 vs 0.462), with better calibration (final ECE
-0.039 vs 0.048), and scores 60.63 on the public Decision Index 0.3 (v6.1-VL 4B 50.98).
+0.039 vs 0.048), and scored 60.63 on the public Decision Index 0.3 (v6.1-VL 4B 50.98).
 [`versions/v7.0-vl.md`](../versions/v7.0-vl.md) is its record.
 
-**v7.0-VL 3B** (2026-11-06) is v7.0-VL 4B cut at layer 20: the first 20 decoder layers, the
+**v7.0-VL 3B** (2026-11-06) was v7.0-VL 4B cut at layer 20: the first 20 decoder layers, the
 layer-20 head as the main head and the layer-16 head as an early exit, with no retraining. It gives
-the 4B's answers at `medium`, bitwise. It scores 60.01 on the public Decision Index 0.3 (4B: 60.61
-on the same code) with a median latency of 19.6 ms against 29.4 ms, and reads 0.791 on the suite
+the 4B's answers at `medium`, bitwise. It scored 60.01 on the public Decision Index 0.3 (4B: 60.61
+on the same code) with a median latency of 19.6 ms against 29.4 ms, and read 0.791 on the suite
 and 0.797 on the held-out set. 3.30B parameters.
 [`versions/v7.0-vl-3b.md`](../versions/v7.0-vl-3b.md) is its record.
 
-<details>
-<summary>the eight releases behind it</summary>
 
 **v6.1-VL shipped at 4B and 27B. At 4B it was v6.0-VL averaged with a
 second fine-tune** of the same base, trained on other data. Nothing was trained after the average; the loop refit each
@@ -99,7 +109,7 @@ zero-shot and remain the reference every later release is compared against.
 reported, compare each bin with how often it was actually right, average the gaps. Lower is
 better, 0 is perfect.*
 
-Of the 801 arms run since v1.0 (the latest 427 counted by a slightly different rule), these are the ones that got from one release to the next, each
+Of the 912 arms run since v1.0 (the latest 538 counted by a slightly different rule), these are the ones that got from one release to the next, each
 ruling something out. (Arms are now counted one per run record, a rerun counting once; v2.1's
 "ninety-two" counted logged experiment ids, a log most v3.0 arms were never written to.)
 
@@ -141,11 +151,15 @@ ruling something out. (Arms are now counted one per run record, a rerun counting
 | repeat the option list once and read the second copy; let the prompt and the options attend both ways | our 4B pick set +3.5 and +2.6, +3.8 over v6.1-VL together with an option-order consistency loss | what the readout sees mattered more than ~150 later loss and schedule variants |
 | start from the instruction-tuned model, keep the base model's reasoning traces as a training signal | held level at 4B, +1.78 at 2B | reasoning stays a training-time teacher; nothing is generated at inference |
 | data rounds 7 to 12: each round's weakest families get training data built from public train splits | Decision Index 0.3 53.06 → 60.62 | targeted data moves its targets and dilutes the rest; rounds are judged per benchmark |
-| **v7.0-VL** | Decision Index 0.3 **60.63**, held-out **0.811** | **4B: option echo and prefix-bidirectional attention, instruction-tuned start, one end-to-end run** |
+| **v7.0-VL** | Decision Index 0.3 **60.61** on the released files, held-out **0.811** | **4B: option echo and prefix-bidirectional attention, instruction-tuned start, one end-to-end run** |
 | **v7.0-VL 3B** | Decision Index 0.3 **60.01**, held-out **0.797**, median latency 19.6 ms against 29.4 ms | **3B: v7.0-VL 4B cut at layer 20, no retraining** |
+| data rounds 13 to 33: new-domain breadth, 977 → 1,747 sources | – | the corpus grows by breadth; round 15's early-exit heads overflowed in training |
+| normalise the early-exit heads' queries and keys, bounded temperature | the overflow cannot recur | a training-stability fix, the main head unchanged |
+| a masked-token warm-up before the fit; option definitions swapped among option names, the answer following the definition | – | from the method line, joined the recipe in round 17 |
+| **v7.1-VL** | Decision Index 0.3 **63.04** (4B) and **62.36** (3B); pick set (gold3, `high`) +2.60 against v7.0-VL 4B; new-domain set level (−0.0018) | **4B and 3B: v7.0-VL's method on round 33, aux QK-norm** |
 
 The animation covers the cycle through v1.0 · [`EXPLORE.md`](../EXPLORE.md) has every arm through v3.0
-and every arm on the v4.0-VL, v5.0-VL, v6.0-VL, v6.1-VL and v7.0-VL lines, with why each failed · [`versions/v1.0.md`](../versions/v1.0.md#10-how-it-got-here) has the trail before
+and every arm on the v4.0-VL, v5.0-VL, v6.0-VL, v6.1-VL, v7.0-VL and v7.1-VL lines, with why each failed · [`versions/v1.0.md`](../versions/v1.0.md#10-how-it-got-here) has the trail before
 v1.0
 
 ## Human in the loop

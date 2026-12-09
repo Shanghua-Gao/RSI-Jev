@@ -295,8 +295,13 @@ def add_serve_args(ap: argparse.ArgumentParser, *, positional: bool) -> None:
 def serve(a: argparse.Namespace) -> int:
     ref = a.ckpt or getattr(a, "model", None)
     if not ref:
+        if getattr(a, "backend", "torch") == "mlx":
+            from serve.release import MLX_LATEST
+            raise SystemExit(f"give a checkpoint: on the MLX backend the newest build is {MLX_LATEST} "
+                             f"(rsi-jev serve {MLX_LATEST})")
+        from serve.release import LATEST
         raise SystemExit("give a checkpoint: a directory, a Hugging Face repo id such as "
-                         "shgao/rsi-jev-v3.0-qwen3.5-2b, or an alias such as v3.0-2b")
+                         f"shgao/rsi-jev-v3.0-qwen3.5-2b, or an alias such as {LATEST}")
     for k, v in apply_profile(a.profile).items():
         print(f"profile {a.profile}: {k}={v}", flush=True)
     if getattr(a, "backend", "torch") == "mlx":

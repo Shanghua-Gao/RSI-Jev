@@ -58,7 +58,12 @@ def add_bench_args(ap: argparse.ArgumentParser) -> None:
 
 
 def run(a: argparse.Namespace) -> int:
-    import torch
+    try:
+        import torch
+    except ImportError:
+        from serve.release import MLX_LATEST
+        raise SystemExit(f"rsi-jev bench runs on PyTorch, which is not installed here. On the MLX backend "
+                         f"(Apple silicon), time the server instead: rsi-jev serve {MLX_LATEST}") from None
     from serve.infer import score_questions_cached
     from serve.runtime import apply_profile, startup_lines
     from serve.server import load_for_serving

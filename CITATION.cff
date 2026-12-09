@@ -7,8 +7,8 @@ authors:
 repository-code: "https://github.com/Shanghua-Gao/RSI-Jev"
 url: "https://huggingface.co/shgao"
 license: MIT
-version: v7.0-VL
-date-released: "2026-11-05"
+version: v7.1-VL
+date-released: "2026-12-09"
 keywords:
   - typed-decisions
   - decision-model

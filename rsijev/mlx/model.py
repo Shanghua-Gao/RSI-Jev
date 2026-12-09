@@ -132,10 +132,19 @@ class MLXDecisionModel:
         kw = dict(heads=self.cfg.xattn_heads, combine=self.cfg.xattn_combine,
                   head_input_norm=self.cfg.head_input_norm)
         head_group = (self.mlx_record.get("head_quant") or {}).get("group_size")
-        self.scorer = OptionScorer(load_heads(path / "scorer.safetensors", head_group), **kw)
+        main_sd = load_heads(path / "scorer.safetensors", head_group)
+        if "qk_t" in main_sd:
+            from serve.release import MLX_LATEST
+            raise NotImplementedError("a main head with QK-norm (qk_t, a v7.1-VL cut) is not implemented "
+                                      f"in the MLX backend; use {MLX_LATEST}")
+        self.scorer = OptionScorer(main_sd, **kw)
         self.aux_scorers = {}
         if self.cfg.aux_exits:
             flat = load_heads(path / "aux_scorers.safetensors", head_group)
+            if any(k.endswith(".qk_t") for k in flat):
+                from serve.release import MLX_LATEST
+                raise NotImplementedError("early-exit heads with aux QK-norm (qk_t, v7.1-VL) are not "
+                                          f"implemented in the MLX backend; use {MLX_LATEST}")
             for L in self.cfg.aux_exits:
                 sd = {k.split(".", 1)[1]: v for k, v in flat.items() if k.split(".", 1)[0] == str(L)}
                 self.aux_scorers[L] = OptionScorer(sd, **kw)
